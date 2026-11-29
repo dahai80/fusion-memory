@@ -21,6 +21,15 @@ Internal path-dep private ecosystem (not on crates.io); versions tag + GitHub re
 
 ## [Unreleased]
 
+## [1.15.1] — 2026-11-29
+
+PATCH release — fix the #57 admission gate × #78 supersedes interaction (#79): a corrective fact could not replace the stale fact it supersedes while the gate was on.
+
+- **Bug**: with the admission gate enabled (#57), a commit carrying `metadata.supersedes` was rejected as `low-novelty`/`duplicate` — the corrective replacement is semantically close to the stale fact it replaces, exactly what the novelty floor targets. Net state: stale row downweighted ×0.1 but the replacement never landed, so the store held no current value for the fact.
+- **Fix (scoped exemption, gate stays armed)**: for commits carrying a non-empty `supersedes` list, the gate now over-fetches KNN by the exemption-set size (`k = exempt + 1`) and drops the superseded rows' vectors from the nearest-neighbor scan before computing `cand_sim_max`; same-session traces whose content equals a superseded row are dropped from the Jaccard arm. Similarity against every other row still gate-rejects as before. The exemption set mirrors the supersedes pass refusals (same tenant only, system-authority rows exempt), so a refused target grants no exemption. Deterministic, zero model calls (Rule 5), no wire/env change.
+- The supersedes pass itself already ran independently of the gate verdict (v1.15.0) — unchanged; only the replacement's admission is repaired.
+- **Acceptance**: 2 new tests (`supersedes_commit_passes_gate_over_stale_target` — corrective commit lands, target invalidated, plain near-dup without `supersedes` still rejected; `supersedes_exemption_does_not_cover_other_rows` — near-dup of a non-superseded row stays rejected even when the commit supersedes elsewhere). 623 offline tests / 42 suites green (was 621).
+
 ## [1.15.0] — 2026-11-29
 
 MINOR release — deterministic caller-owned supersedes invalidation (PR #78, closes the actionable gap behind #74 finding 1). Additive only; zero wire-contract change (`interaction.metadata` free field, same channel as `valid_from`); no new envs. Maintainer review fixes on the contributor PR: tenant guard, wop replay arm, validity stamp.

@@ -1359,6 +1359,43 @@ impl MemoryEngine {
                 "commit: safety metadata resolved"
             );
         }
+        // #79: supersedes-carrying commits get a scoped admission-gate exemption.
+        // A corrective replacement is semantically close to the stale fact it
+        // replaces — near-duplicate similarity against the superseded rows is the
+        // expected shape of a correction, not a no-op signal. The gate stays armed
+        // against every other row in the store. Exemption set mirrors the
+        // supersedes pass refusals: same tenant only, system-authority rows exempt.
+        let supersede_ids: Vec<String> = interaction
+            .metadata
+            .get("supersedes")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut supersede_vec_ids: std::collections::HashSet<u64> = Default::default();
+        let mut supersede_contents: std::collections::HashSet<String> = Default::default();
+        for target in &supersede_ids {
+            let Some(t) = self.persist.get_memory(target).ok().flatten() else {
+                continue;
+            };
+            if t.tenant != interaction.tenant || t.authority == SafetyAuthority::System {
+                continue;
+            }
+            if let Ok(v) = t.vector_ref.parse::<u64>() {
+                supersede_vec_ids.insert(v);
+            }
+            supersede_contents.insert(t.content);
+        }
+        if !supersede_ids.is_empty() {
+            debug!(
+                requested = supersede_ids.len(),
+                exempt_vecs = supersede_vec_ids.len(),
+                "commit: supersedes admission-gate exemption armed"
+            );
+        }
         for turn in &interaction.turns {
             let id = Self::new_ulid();
             let raw = Self::turn_content(turn);
@@ -1421,12 +1458,23 @@ impl MemoryEngine {
             // #57: 准入门 — embed 后、插向量前判定 (候选不在库, KNN top-1 天然排除自身)。
             // 拒绝的 turn 不插向量不落库不写 wop, 裁决记录走 audit + rejected_turns。
             if let Some(gate) = &self.admission {
-                let knn = self.store.search_knn(&vec, 1)?;
-                let cand_sim_max = knn.first().map(|(_, s)| *s).unwrap_or(0.0);
+                // #79: over-fetch by the exemption-set size and drop the
+                // superseded rows from the nearest-neighbor scan — k = exempt+1
+                // guarantees at least one non-exempt neighbor remains.
+                let knn_k = 1 + supersede_vec_ids.len();
+                let knn = self.store.search_knn(&vec, knn_k)?;
+                let cand_sim_max = knn
+                    .iter()
+                    .filter(|(vid, _)| !supersede_vec_ids.contains(vid))
+                    .map(|(_, s)| *s)
+                    .fold(0.0f32, f32::max);
                 let session_traces = self
                     .persist
                     .list_active_by_session(session_id, crate::admission::SESSION_TRACE_WINDOW)
-                    .unwrap_or_default();
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|t| !supersede_contents.contains(t))
+                    .collect::<Vec<_>>();
                 let verdict = crate::admission::evaluate(
                     &content,
                     cand_sim_max,
@@ -1537,16 +1585,6 @@ impl MemoryEngine {
         // skip), system-authority rows exempt, tenant-scoped (#16 — a commit
         // may only invalidate memories in its own tenant), full-item wop so
         // followers sync, audited `superseded`.
-        let supersede_ids: Vec<String> = interaction
-            .metadata
-            .get("supersedes")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                    .collect()
-            })
-            .unwrap_or_default();
         let mut superseded = 0usize;
         for target in &supersede_ids {
             let Some(mut up) = self.persist.get_memory(target).ok().flatten() else {
@@ -3623,6 +3661,97 @@ mod tests {
             .map(|r| r.reason.starts_with("superseded-by-"))
             .unwrap_or(false);
         assert!(!marked, "system-authority target must not be invalidated");
+    }
+
+    // #79: a corrective commit carrying metadata.supersedes must pass the
+    // admission gate even though it is a near-duplicate of the stale row it
+    // replaces — similarity to the superseded row is the expected shape of a
+    // correction. Gate stays armed against non-superseded rows.
+    #[tokio::test]
+    async fn supersedes_commit_passes_gate_over_stale_target() {
+        let eng = tmp_engine(16).with_admission(crate::admission::AdmissionConfig {
+            enabled: true,
+            ..Default::default()
+        });
+        let mut ix_old = sample_interaction("ix-old", 1);
+        ix_old.turns[0].user_message = "fact: the api base url is api-stg-3.internal".into();
+        let ids = eng.commit_episodic_memory("sess-1", &ix_old).await.unwrap();
+        assert_eq!(ids.len(), 1);
+        // same session: the stale row is also in the session-trace window —
+        // both the KNN and the Jaccard arms must exempt it.
+        let mut ix_new = sample_interaction("ix-new", 1);
+        ix_new.turns[0].user_message = "fact: the api base url is api-stg-3.internal".into();
+        ix_new.metadata = serde_json::json!({"supersedes": [ids[0].as_str()]});
+        let out = eng
+            .commit_episodic_memory_detailed("sess-1", &ix_new)
+            .await
+            .unwrap();
+        assert_eq!(
+            out.memory_ids.len(),
+            1,
+            "corrective supersedes commit must land, rejected={:?}",
+            out.rejected_turns
+        );
+        let m = eng.get_memory(ids[0].as_str()).await.unwrap().unwrap();
+        assert!(
+            m.admission
+                .as_ref()
+                .is_some_and(|r| r.reason.starts_with("superseded-by-")),
+            "stale target invalidated by the replacement"
+        );
+        // control: identical near-dup WITHOUT supersedes is still gate-rejected
+        // (exemption is scoped, not a blanket bypass).
+        let mut ix_ctl = sample_interaction("ix-ctl", 1);
+        ix_ctl.turns[0].user_message = "fact: the api base url is api-stg-3.internal".into();
+        let out_ctl = eng
+            .commit_episodic_memory_detailed("sess-2", &ix_ctl)
+            .await
+            .unwrap();
+        assert!(
+            out_ctl.memory_ids.is_empty(),
+            "plain near-dup must stay gate-rejected"
+        );
+        assert_eq!(out_ctl.rejected_turns[0].error, "duplicate");
+    }
+
+    // #79: the supersedes exemption must not disarm the gate against other
+    // rows — a near-dup of a NON-superseded row is rejected even when the
+    // commit carries a supersedes list pointing elsewhere.
+    #[tokio::test]
+    async fn supersedes_exemption_does_not_cover_other_rows() {
+        let eng = tmp_engine(16).with_admission(crate::admission::AdmissionConfig {
+            enabled: true,
+            ..Default::default()
+        });
+        let mut ix_a = sample_interaction("ix-a", 1);
+        ix_a.turns[0].user_message =
+            "lesson: warm the embedding cache before throughput runs".into();
+        let ids_a = eng.commit_episodic_memory("sess-a", &ix_a).await.unwrap();
+        let mut ix_b = sample_interaction("ix-b", 1);
+        ix_b.turns[0].user_message = "note: drain the queue before shutting the collector".into();
+        let ids_b = eng.commit_episodic_memory("sess-b", &ix_b).await.unwrap();
+        // supersedes B, but content is a near-dup of A — A is not exempt.
+        let mut ix_c = sample_interaction("ix-c", 1);
+        ix_c.turns[0].user_message =
+            "lesson: warm the embedding cache before throughput runs".into();
+        ix_c.metadata = serde_json::json!({"supersedes": [ids_b[0].as_str()]});
+        let out = eng
+            .commit_episodic_memory_detailed("sess-c", &ix_c)
+            .await
+            .unwrap();
+        assert!(
+            out.memory_ids.is_empty(),
+            "near-dup of a non-superseded row must stay rejected"
+        );
+        assert_eq!(out.rejected_turns[0].error, "duplicate");
+        // the supersedes pass runs independently of the gate verdict — B is
+        // still invalidated (caller-owned primitive, same as v1.15.0).
+        let b = eng.get_memory(ids_b[0].as_str()).await.unwrap().unwrap();
+        assert!(b
+            .admission
+            .as_ref()
+            .is_some_and(|r| r.reason.starts_with("superseded-by-")));
+        let _ = ids_a;
     }
 
     // ---- 实体抽取注入测试 ----
