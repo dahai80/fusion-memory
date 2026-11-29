@@ -39,9 +39,9 @@ dependencies = [
 
 [[package]]
 name = "ahash"
-version = "0.8.14"
+version = "0.8.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54dae3d1d7b8956f3506c4e999a74e77f932a59153ccf38ab8cf96db74bb9dc0"
+checksum = "3019c0b8d883a8a17df3129e417ef463c087807d245e8881a31d583dee1c0519"
 dependencies = [
  "cfg-if",
  "const-random",
@@ -62,9 +62,9 @@ dependencies = [
 
 [[package]]
 name = "allocator-api2"
-version = "0.2.21"
+version = "0.2.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
+checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "android_system_properties"
@@ -544,9 +544,9 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cc"
-version = "1.11.3"
+version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02f0e023adb368345ce0ca6cdfc0f24a06554468d0e8503e14a0841de79bfa69"
+checksum = "95e45cf2980b2d467be49a9ed942c9179b701063a7ca3d037de7ee9bd67f8d66"
 dependencies = [
  "find-msvc-tools",
  "jobserver",
@@ -934,9 +934,9 @@ dependencies = [
 
 [[package]]
 name = "find-msvc-tools"
-version = "0.1.15"
+version = "0.1.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
+checksum = "3e44f110d1777dc6559a51e7d45083945ded4f1bf3305494350f693b6d20b9c8"
 
 [[package]]
 name = "flatbuffers"
@@ -950,7 +950,7 @@ dependencies = [
 
 [[package]]
 name = "fm-cli"
-version = "1.14.0"
+version = "1.14.1"
 dependencies = [
  "clap",
  "fm-cluster",
@@ -971,7 +971,7 @@ dependencies = [
 
 [[package]]
 name = "fm-cluster"
-version = "1.14.0"
+version = "1.14.1"
 dependencies = [
  "async-trait",
  "fm-core",
@@ -986,7 +986,7 @@ dependencies = [
 
 [[package]]
 name = "fm-core"
-version = "1.14.0"
+version = "1.14.1"
 dependencies = [
  "async-trait",
  "serde",
@@ -997,7 +997,7 @@ dependencies = [
 
 [[package]]
 name = "fm-embed"
-version = "1.14.0"
+version = "1.14.1"
 dependencies = [
  "async-trait",
  "fm-core",
@@ -1012,7 +1012,7 @@ dependencies = [
 
 [[package]]
 name = "fm-engine"
-version = "1.14.0"
+version = "1.14.1"
 dependencies = [
  "async-trait",
  "fg-redact",
@@ -1037,7 +1037,7 @@ dependencies = [
 
 [[package]]
 name = "fm-fuzz"
-version = "1.14.0"
+version = "1.14.1"
 dependencies = [
  "fm-server",
  "libfuzzer-sys",
@@ -1046,7 +1046,7 @@ dependencies = [
 
 [[package]]
 name = "fm-graph"
-version = "1.14.0"
+version = "1.14.1"
 dependencies = [
  "fm-core",
  "fm-persist",
@@ -1058,7 +1058,7 @@ dependencies = [
 
 [[package]]
 name = "fm-persist"
-version = "1.14.0"
+version = "1.14.1"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -1077,7 +1077,7 @@ dependencies = [
 
 [[package]]
 name = "fm-py"
-version = "1.14.0"
+version = "1.14.1"
 dependencies = [
  "fm-core",
  "fm-embed",
@@ -1093,7 +1093,7 @@ dependencies = [
 
 [[package]]
 name = "fm-server"
-version = "1.14.0"
+version = "1.14.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -1119,7 +1119,7 @@ dependencies = [
 
 [[package]]
 name = "fm-similarity"
-version = "1.14.0"
+version = "1.14.1"
 dependencies = [
  "fm-core",
  "serde",
@@ -1128,7 +1128,7 @@ dependencies = [
 
 [[package]]
 name = "fm-store"
-version = "1.14.0"
+version = "1.14.1"
 dependencies = [
  "fm-core",
  "fs-core",

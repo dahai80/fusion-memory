@@ -23,6 +23,10 @@ use crate::scoring;
 
 const AGG_MAX_TURNS: usize = 20;
 const MERGE_SIM_THRESHOLD: f64 = 0.92;
+// #74: entity-free near-duplicate merge threshold — paraphrases with no shared
+// entity (or no entities at all) merge only at near-identical similarity, so
+// distinct facts never collide while pure rewrites dedupe in consolidation.
+const MERGE_NEAR_DUP_THRESHOLD: f64 = 0.97;
 const MERGE_KNN: usize = 5;
 const SUMMARIZE_MIN_EPISODIC: usize = 3;
 
@@ -368,12 +372,14 @@ impl MemoryEngine {
                 if tgt.id == src.id {
                     continue;
                 }
-                // 共享 ≥1 实体 (A5: 同 type 精确 id 命中)
+                // 共享 ≥1 实体 (A5: 同 type 精确 id 命中), 或近重复内容 (#74: sim ≥ 0.97
+                // 无需共享实体 — 无实体/不同实体的纯改写也能去重, 相异事实不受影响)。
                 let shared = src
                     .entities
                     .iter()
                     .any(|e| tgt.entities.iter().any(|t| t.id == e.id));
-                if !shared {
+                let near_dup = (*sim as f64) >= MERGE_NEAR_DUP_THRESHOLD;
+                if !shared && !near_dup {
                     continue;
                 }
                 // M6 #45: 投毒守门 — 任一侧命中注入则跳过合并 (合并是投毒放大器)。
@@ -402,9 +408,14 @@ impl MemoryEngine {
                     continue;
                 }
                 let _ = self.store.delete_vector(vr);
-                if let Err(e) =
-                    self.persist
-                        .record_merge(&src.id, &tgt.id, "ann-sim+shared-entity", at)
+                let merge_reason = if near_dup {
+                    "ann-near-dup"
+                } else {
+                    "ann-sim+shared-entity"
+                };
+                if let Err(e) = self
+                    .persist
+                    .record_merge(&src.id, &tgt.id, merge_reason, at)
                 {
                     // P1-2: half-merge 补偿。record_merge 失败 → source 已 tombstone + 向量已删,
                     // 但 merge_log 未落 → source 不可见且无 unmerge 入口 (幽灵)。补偿:
@@ -430,7 +441,7 @@ impl MemoryEngine {
                 // §1.9: emit merge wop → follower 重放 (tombstone source + record_merge)。
                 // payload = "source_id\ttarget_id\treason\tat"。follower vector 已由 leader 删,
                 // follower reconcile 兜底清孤儿向量。旧版不 emit → follower 双重合并分叉。
-                let merge_payload = format!("{}\t{}\tann-sim+shared-entity\t{at}", src.id, tgt.id);
+                let merge_payload = format!("{}\t{}\t{merge_reason}\t{at}", src.id, tgt.id);
                 if let Err(e) = self.persist.append_wop("merge", &merge_payload, at) {
                     warn!(source = %src.id, error = %e, "merge wop append failed, follower may diverge");
                 }
@@ -2000,7 +2011,7 @@ impl fm_core::FusionMemoryEngine for MemoryEngine {
             }
         }
         // 组装 blocks: 命中 interaction_id → list_by_interaction 补全全部 turns
-        let mut blocks: Vec<(ContextBlock, f64)> = Vec::new();
+        let mut blocks: Vec<(ContextBlock, f64, u64)> = Vec::new();
         for ix_id in groups.keys() {
             let score = best_score.get(ix_id).copied().unwrap_or(0.0);
             let mut sorted = self
@@ -2031,6 +2042,12 @@ impl fm_core::FusionMemoryEngine for MemoryEngine {
                 .iter()
                 .flat_map(|m| m.entities.iter().map(|e| e.id.clone()))
                 .collect::<Vec<_>>();
+            // #74: 块级最新时间戳 — 平分时较新块优先 (recency tie-break)。
+            let block_created = sorted
+                .iter()
+                .map(|m| m.created_timestamp)
+                .max()
+                .unwrap_or(0);
             blocks.push((
                 ContextBlock {
                     interaction_id: ix_id.clone(),
@@ -2043,9 +2060,17 @@ impl fm_core::FusionMemoryEngine for MemoryEngine {
                     owner: sorted.first().and_then(|m| m.owner.clone()),
                 },
                 score,
+                block_created,
             ));
         }
-        blocks.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        // #74: score desc, 平分时 block_created desc — 相同分数下较新事实排前,
+        // stale 值不再因 BTreeMap 交互 id 顺序随机压过 newer 值。
+        blocks.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(b.2.cmp(&a.2))
+        });
+        let blocks: Vec<(ContextBlock, f64)> = blocks.into_iter().map(|(b, s, _)| (b, s)).collect();
         // token 预算截断 (粗算: 1 char ≈ 0.3 token; M2 换 Qwen tokenizer)
         let mut total_tokens = 0usize;
         let mut kept = Vec::new();
@@ -3618,13 +3643,63 @@ mod tests {
         assert!(!merges.is_empty());
     }
 
+    // #74: 平分时较新块优先 — 同内容两交互 (四路分完全相等) 下, stale 值
+    // 不再因 BTreeMap interaction_id 顺序随机压过 newer 值 (fault-injection finding 4)。
+    #[tokio::test]
+    async fn retrieve_tie_break_prefers_newer_block() {
+        let eng = tmp_engine(16);
+        for (id, ts) in [("m-old", 1_000_000u64), ("m-new", 2_000_000u64)] {
+            let mut m = semantic_item(&eng, id, "service quota is 20 rps", "ent-q").await;
+            m.created_timestamp = ts;
+            eng.persist.put_memory(&m).unwrap();
+        }
+        let q = RetrieveQuery {
+            text: "service quota is 20 rps".into(),
+            top_k: 5,
+            session_id: None,
+            tenant: String::new(),
+            namespace: String::new(),
+            namespace_key: String::new(),
+            op_class: None,
+            tier_filter: None,
+            token_budget: 1024,
+            aggregate: false,
+        };
+        let ctx = eng.retrieve_context(&q).await.unwrap();
+        assert_eq!(ctx.blocks.len(), 2, "both blocks retrieved");
+        assert_eq!(
+            ctx.blocks[0].interaction_id, "ix-m-new",
+            "newer block must rank first on score tie, got {}",
+            ctx.blocks[0].interaction_id
+        );
+    }
+
     #[tokio::test]
     async fn consolidate_no_merge_different_entity() {
         let eng = tmp_engine(16);
+        // #74: 不同实体 + 相异内容 (stub cosine < 0.97) → 不合并;
+        // 同内容不同实体的近重复现在会合并 (见 consolidate_merges_near_dup_no_entity)。
         semantic_item(&eng, "m-c", "rust cargo build error", "ent-rust").await;
-        semantic_item(&eng, "m-d", "rust cargo build error", "ent-go").await;
+        semantic_item(&eng, "m-d", "go modules download cache", "ent-go").await;
         let report = eng.consolidate_memories().await.unwrap();
-        assert_eq!(report.merged, 0, "不同实体不应合并");
+        assert_eq!(report.merged, 0, "不同实体且内容相异不应合并");
+    }
+
+    // #74: 近重复去重 — 相同内容 (stub sim=1.0 ≥ 0.97) 即使零实体/不同实体也合并,
+    // 消除 consolidation 对共享实体的硬依赖 (fault-injection finding 3)。
+    #[tokio::test]
+    async fn consolidate_merges_near_dup_no_entity() {
+        let eng = tmp_engine(16);
+        semantic_item(&eng, "m-nd1", "deadline is friday march 13", "ent-x").await;
+        semantic_item(&eng, "m-nd2", "deadline is friday march 13", "ent-y").await;
+        let report = eng.consolidate_memories().await.unwrap();
+        assert!(
+            report.merged >= 1,
+            "近重复无共享实体应合并 merged={}",
+            report.merged
+        );
+        let merges = eng.list_merges().unwrap();
+        assert_eq!(merges[0].reason, "ann-near-dup");
     }
 
     #[tokio::test]
