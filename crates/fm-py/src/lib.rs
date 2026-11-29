@@ -10,6 +10,20 @@
 //! `POST /v1/memory/retrieve_context` (Bearer API key, same semantics as the
 //! binding methods; multi-process safe, no exclusive data-dir lock).
 //!
+//! **No builder parity (#76)**: env/config-driven engine assembly
+//! (`FUSION_MEMORY_ADMISSION_GATE`, net-value floors, and future builder
+//! steps) lives only in `fm-server/src/engine_builder.rs` — the frozen
+//! binding does not read those variables, so behavior that the server path
+//! enforces (e.g. the Episodic near-duplicate admission gate, KNN top-1
+//! cosine >= 0.95 rejection) is NOT active through this binding. Benchmark
+//! or verify against the fm-server HTTP surface, never this binding, if
+//! server parity is expected. Threshold calibration note (issue #74/#76
+//! measurements, real bge-m3): natural paraphrases of one fact measure
+//! cosine 0.93-0.96, so the 0.95 admission gate / 0.97 consolidation
+//! near-dup merge fire on tight rewrites, not loose paraphrase — loose
+//! variants are deliberately kept as separate corroborating memories
+//! (corroboration raises consolidation confidence).
+//!
 //! GIL 安全：同步签名内部 `py.allow_threads` 释放 GIL，tokio runtime block_on
 //! 跑 Rust future（mlx embedding/抽实体不持 GIL），Python 事件循环不冻结。
 //!

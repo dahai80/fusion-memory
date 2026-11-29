@@ -15,6 +15,8 @@ use fm_core::{SafetyAuthority, SafetyPersistence, SafetyScope};
 
 pub const GATE_VERSION: u32 = 1;
 /// 近重复阈值 (cosine)。默认 0.95 — 与 consolidate merge 阈值 (0.92) 区分层级。
+/// #76 标定: 真 bge-m3 同一事实的自然复述 cosine 0.93-0.96 — 0.95 门只拦紧凑改写,
+/// 宽松复述有意保留为独立佐证记忆 (佐证数提高巩固 confidence)。
 pub const DEFAULT_DUP_SIM: f32 = 0.95;
 /// 最低新颖性 (1 - max_sim)。低于此拒 "low-novelty"。
 pub const DEFAULT_MIN_NOVELTY: f32 = 0.10;
