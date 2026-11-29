@@ -21,6 +21,16 @@ Internal path-dep private ecosystem (not on crates.io); versions tag + GitHub re
 
 ## [Unreleased]
 
+## [1.16.0] — 2026-11-30
+
+MINOR release — derivation-currency hop 2 for supersedes invalidation (PR #81): memories derived from a superseded fact are annotated `stale_sources` so consumers can see the derivation is deprecated without reading the target itself.
+
+- **Mechanism**: after a successful supersedes invalidation of a target, live dependents of that target — `sources_json` citations and `merge_log` absorption, tenant-scoped — gain the target id in `stale_sources` (full-item wop op `supersede_cascade`, audited `supersede/cascade`). This closes the "fresh memory, stale plan" failure mode (derivation currency, arXiv 2609.03340): the superseded row stays readable at ×0.1, so without the annotation its derivatives look fresh while resting on deprecated ground.
+- **Refactor**: the #68 `cascade_forget` per-dependent body extracted into a shared `annotate_stale_dependents(persist, source_id, tenant, now, wop_op, audit_session)` helper. Forget path unchanged (same wop op `cascade_forget`, same audit session `forget`, zero behavior change). Supersedes path reuses the same dependent discovery; best-effort (failures warn, never fail the originating commit); idempotent per (dependent, source) via the existing `stale_sources` membership check; the pass's existing refusals (cross-tenant / system-authority / already-marked) mean the cascade only fires after a successful invalidation.
+- **Maintainer review fix on PR #81**: fm-cluster `supersede_cascade` replay arm + 2 tests — the original diff emitted a full-item wop op with no follower arm (unknown-op warn+skip → dependent annotations silently diverge from the leader); arm added (serde parse → corrupt payload = PermanentReplay → follower `put_item`, same shape as `supersede`/`cascade_forget`).
+- No wire-contract change: `stale_sources` and full-item wop replay are existing follower-compatible channels; no new envs; zero model calls (Rule 5).
+- **Acceptance**: 3 new tests (`supersedes_annotates_dependents` — dependent annotated on supersede, idempotent on re-supersede, non-dependents untouched; replay `supersede_cascade` full-item write + corrupt-payload permanent). 626 offline tests / 42 suites green (was 623).
+
 ## [1.15.1] — 2026-11-29
 
 PATCH release — fix the #57 admission gate × #78 supersedes interaction (#79): a corrective fact could not replace the stale fact it supersedes while the gate was on.

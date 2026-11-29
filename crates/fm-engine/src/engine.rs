@@ -1279,10 +1279,37 @@ impl MemoryEngine {
     /// emerges because each dependent's own forget cascades again. Best-effort:
     /// failures warn, never fail the originating delete.
     fn cascade_forget(persist: &Persist, forgotten_id: &str, tenant: &str, now: u64) {
-        let deps = match persist.dependents_of(forgotten_id, tenant) {
+        MemoryEngine::annotate_stale_dependents(
+            persist,
+            forgotten_id,
+            tenant,
+            now,
+            "cascade_forget",
+            "forget",
+        );
+    }
+
+    /// Shared stale-source annotation (derivation-currency hop): live dependents
+    /// of `source_id` (sources_json citations + merge absorption) gain the
+    /// source id in `stale_sources`, full-item wop so followers replay. Used by
+    /// the forget path (wop op `cascade_forget`) and the supersedes path
+    /// (wop op `supersede_cascade`) — a superseded fact keeps its row alive
+    /// (x0.1 + admission mark) but every memory derived from it must know its
+    /// derivation is stale ("fresh memory, stale plan", arXiv 2609.03340).
+    /// Idempotent per (dependent, source); best-effort: failures warn, never
+    /// fail the originating forget/supersede.
+    fn annotate_stale_dependents(
+        persist: &Persist,
+        source_id: &str,
+        tenant: &str,
+        now: u64,
+        wop_op: &str,
+        audit_session: &str,
+    ) {
+        let deps = match persist.dependents_of(source_id, tenant) {
             Ok(d) => d,
             Err(e) => {
-                warn!(id = forgotten_id, error = %e, "cascade_forget: dependents_of failed");
+                warn!(id = source_id, error = %e, "stale_annotation: dependents_of failed");
                 return;
             }
         };
@@ -1291,32 +1318,34 @@ impl MemoryEngine {
                 Ok(Some(m)) => m,
                 Ok(None) => continue,
                 Err(e) => {
-                    warn!(dependent = %dep_id, error = %e, "cascade_forget: load dependent failed");
+                    warn!(dependent = %dep_id, error = %e, "stale_annotation: load dependent failed");
                     continue;
                 }
             };
-            if item.stale_sources.iter().any(|s| s == forgotten_id) {
+            if item.stale_sources.iter().any(|s| s == source_id) {
                 continue;
             }
-            item.stale_sources.push(forgotten_id.to_string());
+            item.stale_sources.push(source_id.to_string());
             let payload = match serde_json::to_string(&item) {
                 Ok(p) => p,
                 Err(e) => {
-                    warn!(dependent = %dep_id, error = %e, "cascade_forget: serialize failed");
+                    warn!(dependent = %dep_id, error = %e, "stale_annotation: serialize failed");
                     continue;
                 }
             };
-            if let Err(e) = persist.put_memory_with_wop(&item, "cascade_forget", &payload, now) {
-                warn!(dependent = %dep_id, error = %e, "cascade_forget: put with wop failed");
+            if let Err(e) = persist.put_memory_with_wop(&item, wop_op, &payload, now) {
+                warn!(dependent = %dep_id, error = %e, op = %wop_op, "stale_annotation: put with wop failed");
                 continue;
             }
-            if let Err(e) = persist.append_audit(now, "forget", "cascade", &dep_id, forgotten_id) {
-                warn!(error = %e, "audit_log append failed (forget/cascade), non-fatal");
+            if let Err(e) = persist.append_audit(now, audit_session, "cascade", &dep_id, source_id)
+            {
+                warn!(error = %e, "audit_log append failed (stale_annotation), non-fatal");
             }
             info!(
-                forgotten = forgotten_id,
+                source = source_id,
                 dependent = %dep_id,
-                "cascade_forget: stale_sources annotated"
+                op = %wop_op,
+                "stale_annotation: stale_sources annotated"
             );
         }
     }
@@ -1584,7 +1613,10 @@ impl MemoryEngine {
         // `superseded-by-<interaction-id>`, idempotent (already-marked rows
         // skip), system-authority rows exempt, tenant-scoped (#16 — a commit
         // may only invalidate memories in its own tenant), full-item wop so
-        // followers sync, audited `superseded`.
+        // followers sync, audited `superseded`. Dependents of the superseded
+        // row (sources citations + merge absorption) are annotated
+        // `stale_sources` via wop op `supersede_cascade` — derivation currency
+        // for memories built on the deprecated fact.
         let mut superseded = 0usize;
         for target in &supersede_ids {
             let Some(mut up) = self.persist.get_memory(target).ok().flatten() else {
@@ -1637,6 +1669,19 @@ impl MemoryEngine {
                 warn!(error = %e, "supersedes: audit append failed, non-fatal");
             }
             superseded += 1;
+            // Derivation-currency hop 2: dependents derived from the superseded
+            // target (sources citations + merge absorption) get the target id in
+            // stale_sources — the superseded row stays readable at x0.1, so
+            // without this annotation its derivatives look fresh while resting
+            // on deprecated ground ("fresh memory, stale plan"). Best-effort.
+            MemoryEngine::annotate_stale_dependents(
+                &self.persist,
+                target,
+                &interaction.tenant,
+                now,
+                "supersede_cascade",
+                "supersede",
+            );
             info!(target = %target, by = %interaction.id, "supersedes: prior memory invalidated");
         }
         if !supersede_ids.is_empty() {
@@ -3621,6 +3666,87 @@ mod tests {
         let mut ix3 = sample_interaction("ix-ghost", 1);
         ix3.metadata = serde_json::json!({"supersedes": ["ghost-id"]});
         eng.commit_episodic_memory("sess-1", &ix3).await.unwrap();
+    }
+
+    // Derivation-currency hop 2: a memory derived from the superseded target
+    // (sources citation) must be annotated stale_sources — the superseded row
+    // stays readable at x0.1, so without the annotation its derivatives look
+    // fresh while resting on deprecated ground. Idempotent on re-supersede.
+    #[tokio::test]
+    async fn supersedes_annotates_dependents() {
+        let eng = tmp_engine(16);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(1_000_000_000);
+        let mut src = MemoryItem::new_turn_skeleton(
+            "src-fact".into(),
+            "ix-src".into(),
+            0,
+            "sess-1".into(),
+            String::new(),
+            MemoryType::Semantic,
+            "the API base URL is api-stg-3.internal".into(),
+            now,
+        );
+        src.entities_pending = false;
+        src.vector_ref = "src-fact".into();
+        eng.persist.put_memory(&src).unwrap();
+        let mut dep = MemoryItem::new_turn_skeleton(
+            "dep-plan".into(),
+            "ix-dep".into(),
+            0,
+            "sess-1".into(),
+            String::new(),
+            MemoryType::Procedural,
+            "deploy plan derived from the API base URL fact".into(),
+            now + 1,
+        );
+        dep.entities_pending = false;
+        dep.vector_ref = "dep-plan".into();
+        dep.sources = vec!["src-fact".into()];
+        eng.persist.put_memory(&dep).unwrap();
+        let mut other = MemoryItem::new_turn_skeleton(
+            "unrelated".into(),
+            "ix-unrel".into(),
+            0,
+            "sess-1".into(),
+            String::new(),
+            MemoryType::Semantic,
+            "unrelated fact".into(),
+            now + 2,
+        );
+        other.entities_pending = false;
+        other.vector_ref = "unrelated".into();
+        eng.persist.put_memory(&other).unwrap();
+
+        let mut ix = sample_interaction("ix-sup", 1);
+        ix.metadata = serde_json::json!({"supersedes": ["src-fact"]});
+        eng.commit_episodic_memory("sess-1", &ix).await.unwrap();
+
+        // Target invalidated as before...
+        let got_src = eng.get_memory("src-fact").await.unwrap().unwrap();
+        assert!(got_src
+            .admission
+            .is_some_and(|r| r.reason.starts_with("superseded-by-")));
+        // ...and the dependent now carries the derivation-stale annotation.
+        let got_dep = eng.persist.get_memory("dep-plan").unwrap().unwrap();
+        assert_eq!(got_dep.stale_sources, vec!["src-fact".to_string()]);
+        // Idempotent: a second supersede of the same target must not
+        // duplicate the annotation.
+        let mut ix2 = sample_interaction("ix-sup2", 1);
+        ix2.metadata = serde_json::json!({"supersedes": ["src-fact"]});
+        eng.commit_episodic_memory("sess-1", &ix2).await.unwrap();
+        let got_dep2 = eng.persist.get_memory("dep-plan").unwrap().unwrap();
+        assert_eq!(got_dep2.stale_sources, vec!["src-fact".to_string()]);
+        // Non-dependent memories stay unannotated.
+        assert!(eng
+            .persist
+            .get_memory("unrelated")
+            .unwrap()
+            .unwrap()
+            .stale_sources
+            .is_empty());
     }
 
     // #74 follow-up: cross-tenant supersedes is refused (#16 — a commit may

@@ -213,6 +213,16 @@ pub async fn replay_one(sink: &dyn ReplaySink, entry: &WopEntry) -> ClusterResul
             sink.put_item(&item).await?;
             Ok(true)
         }
+        // #81: derivation-currency hop 2 — dependents of a superseded row gain
+        // stale_sources. Full item overwrite (stale_sources updated, vector
+        // unchanged). payload = MemoryItem JSON, follower put_item.
+        "supersede_cascade" => {
+            let item: MemoryItem = serde_json::from_str(&entry.payload).map_err(|e| {
+                ClusterError::PermanentReplay(format!("supersede_cascade payload decode: {e}"))
+            })?;
+            sink.put_item(&item).await?;
+            Ok(true)
+        }
         other => {
             // summarize/reextract/未知 op: 本地 consolidate 各节点独立, 跳过。
             // (summarize 产生新 Semantic 记忆, follower 经其 own consolidate 生成, 跳过避免双重摘要)
@@ -508,6 +518,47 @@ mod tests {
             op: "supersede".into(),
             payload: "not-json".into(),
             at: 320,
+        }];
+        let out = replay_wops(&sink, &entries).await;
+        assert_eq!(out.applied, 0);
+        assert!(out.permanent, "corrupt payload is permanent, not transient");
+    }
+
+    // #81: supersedes derivation-cascade wop = full-item overwrite (stale_sources
+    // carries the superseded target id, vector unchanged); corrupt payload =
+    // permanent.
+    #[tokio::test]
+    async fn replay_supersede_cascade_writes_item() {
+        let sink = FakeSink::new();
+        let mut item = sample_item();
+        item.stale_sources = vec!["src-fact".into()];
+        let payload = serde_json::to_string(&item).unwrap();
+        let entries = vec![WopEntry {
+            seq: 13,
+            op: "supersede_cascade".into(),
+            payload,
+            at: 330,
+        }];
+        let out = replay_wops(&sink, &entries).await;
+        assert_eq!(out.applied, 1);
+        assert!(!out.failed);
+        assert!(
+            sink.vectors.lock().unwrap().is_empty(),
+            "vector untouched by supersede_cascade"
+        );
+        let puts = sink.puts.lock().unwrap();
+        assert_eq!(puts.len(), 1);
+        assert_eq!(puts[0].stale_sources, vec!["src-fact".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn replay_supersede_cascade_bad_payload_permanent() {
+        let sink = FakeSink::new();
+        let entries = vec![WopEntry {
+            seq: 14,
+            op: "supersede_cascade".into(),
+            payload: "not-json".into(),
+            at: 330,
         }];
         let out = replay_wops(&sink, &entries).await;
         assert_eq!(out.applied, 0);
