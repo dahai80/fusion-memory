@@ -21,6 +21,15 @@ Internal path-dep private ecosystem (not on crates.io); versions tag + GitHub re
 
 ## [Unreleased]
 
+## [1.15.0] — 2026-11-29
+
+MINOR release — deterministic caller-owned supersedes invalidation (PR #78, closes the actionable gap behind #74 finding 1). Additive only; zero wire-contract change (`interaction.metadata` free field, same channel as `valid_from`); no new envs. Maintainer review fixes on the contributor PR: tenant guard, wop replay arm, validity stamp.
+
+- **`supersedes` invalidation on commit**: `interaction.metadata.supersedes = [memory_id, ...]` marks prior memories as superseded by the new commit — model-free (Rule 5), caller-owned (tap/harness decides WHEN; memory owns storage + policy, same boundary as the #72 lesson pipeline). Per target: `valid_until = now` (the M3 validity path then applies the ×0.1 expired factor in retrieval scoring immediately — `item.weight` is not read by `fuse_score4`/`freshness_of`, so a weight-only downweight would rank identically until consolidation recycle) + weight ×0.1 (accelerates θ_drop recycle) + `AdmissionRecord` marked `superseded-by-<interaction-id>` + full-item wop op `supersede` (follower put_item, corrupt payload = PermanentReplay) + audit `superseded`. Idempotent (already-marked rows skip, never extends an earlier `valid_until`); system-authority rows exempt (sleep-replay precedent); unknown target ids warn + skip, commit unaffected; **cross-tenant targets refused** (#16 — a commit may only invalidate memories in its own tenant).
+- **Maintainer review fixes on PR #78**: (1) tenant guard — the original diff read targets by raw id with no tenant check; (2) fm-cluster `supersede` replay arm + 2 tests — the original diff emitted a wop op with no follower arm (unknown-op skip → follower divergence); (3) validity stamp — weight ×0.1 alone has zero retrieval-ranking effect, the invalidation now lands immediately through the existing M3 multiplicative path.
+- **Acceptance**: 5 new tests (mark + idempotency + ghost no-op + `valid_until` stamp; system-authority exemption; cross-tenant refusal; replay `supersede` full-item write + corrupt-payload permanent). 621 offline tests / 42 suites green (was 616).
+
+
 ## [1.14.2] — 2026-11-29
 
 PATCH release — docs-only follow-up to the fault-injection audit (#76). Zero code/API/schema change; crate versions bumped for release bookkeeping.

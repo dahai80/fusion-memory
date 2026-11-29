@@ -1528,10 +1528,15 @@ impl MemoryEngine {
         // #74 follow-up: deterministic caller-owned invalidation —
         // interaction.metadata.supersedes = [memory_id, ...] marks prior
         // memories as superseded by this commit (model-free, Rule 5).
-        // Mirrors the sleep-replay precedent: weight x0.1 (the validity-window
-        // expired factor), admission-marked `superseded-by-<interaction-id>`,
-        // idempotent (already-marked rows skip), system-authority rows exempt,
-        // full-item wop so followers sync, audited `superseded`.
+        // Mechanism: valid_until = now — the M3 validity path then applies the
+        // x0.1 expired factor in retrieval scoring immediately (item.weight is
+        // NOT read by fuse_score4/freshness_of, so a weight-only downweight
+        // would rank identically until consolidation recycle); weight x0.1
+        // additionally accelerates θ_drop recycle. Admission-marked
+        // `superseded-by-<interaction-id>`, idempotent (already-marked rows
+        // skip), system-authority rows exempt, tenant-scoped (#16 — a commit
+        // may only invalidate memories in its own tenant), full-item wop so
+        // followers sync, audited `superseded`.
         let supersede_ids: Vec<String> = interaction
             .metadata
             .get("supersedes")
@@ -1548,6 +1553,10 @@ impl MemoryEngine {
                 warn!(target = %target, "supersedes: target memory not found, skip");
                 continue;
             };
+            if up.tenant != interaction.tenant {
+                warn!(target = %target, "supersedes: cross-tenant target refused");
+                continue;
+            }
             if up.authority == SafetyAuthority::System {
                 warn!(target = %target, "supersedes: system-authority target exempt");
                 continue;
@@ -1561,6 +1570,11 @@ impl MemoryEngine {
                 continue;
             }
             up.weight *= 0.1;
+            // Never extend an existing window: keep an earlier valid_until.
+            up.valid_until = Some(match up.valid_until {
+                Some(existing) => existing.min(now),
+                None => now,
+            });
             up.admission = Some(AdmissionRecord {
                 accepted: false,
                 score: 1.0,
@@ -3552,6 +3566,9 @@ mod tests {
         assert!(!rec.accepted);
         assert!(rec.reason.starts_with("superseded-by-"));
         assert!(m.weight < 1.0);
+        // M3 path: valid_until stamped → validity_of applies the x0.1 expired
+        // factor in retrieval scoring immediately (weight alone is not ranked).
+        assert!(m.valid_until.is_some(), "supersede must stamp valid_until");
         // idempotent: a second supersedes must not shrink the weight again
         let mut ix2 = sample_interaction("ix-newer", 1);
         ix2.metadata = serde_json::json!({"supersedes": [ids[0].as_str()]});
@@ -3566,6 +3583,28 @@ mod tests {
         let mut ix3 = sample_interaction("ix-ghost", 1);
         ix3.metadata = serde_json::json!({"supersedes": ["ghost-id"]});
         eng.commit_episodic_memory("sess-1", &ix3).await.unwrap();
+    }
+
+    // #74 follow-up: cross-tenant supersedes is refused (#16 — a commit may
+    // only invalidate memories in its own tenant).
+    #[tokio::test]
+    async fn supersedes_refuses_cross_tenant_target() {
+        let eng = tmp_engine(16);
+        let ids = eng
+            .commit_episodic_memory("sess-1", &sample_interaction("ix-ta", 1))
+            .await
+            .unwrap();
+        let mut m = eng.get_memory(ids[0].as_str()).await.unwrap().unwrap();
+        m.tenant = "tenant-B".into();
+        let weight_before = m.weight;
+        eng.persist.put_memory(&m).unwrap();
+        let mut ix = sample_interaction("ix-tb", 1);
+        ix.metadata = serde_json::json!({"supersedes": [ids[0].as_str()]});
+        eng.commit_episodic_memory("sess-1", &ix).await.unwrap();
+        let after = eng.get_memory(ids[0].as_str()).await.unwrap().unwrap();
+        assert!(after.admission.is_none(), "cross-tenant target untouched");
+        assert_eq!(after.weight, weight_before);
+        assert!(after.valid_until.is_none());
     }
 
     // #74 follow-up: system-authority rows are exempt from caller supersedes.

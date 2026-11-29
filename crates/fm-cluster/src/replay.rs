@@ -203,6 +203,16 @@ pub async fn replay_one(sink: &dyn ReplaySink, entry: &WopEntry) -> ClusterResul
             sink.put_item(&item).await?;
             Ok(true)
         }
+        // #74 follow-up: caller supersedes invalidation — full item overwrite
+        // (valid_until stamped + weight downweighted + admission marked,
+        // vector unchanged). payload = MemoryItem JSON, follower put_item.
+        "supersede" => {
+            let item: MemoryItem = serde_json::from_str(&entry.payload).map_err(|e| {
+                ClusterError::PermanentReplay(format!("supersede payload decode: {e}"))
+            })?;
+            sink.put_item(&item).await?;
+            Ok(true)
+        }
         other => {
             // summarize/reextract/未知 op: 本地 consolidate 各节点独立, 跳过。
             // (summarize 产生新 Semantic 记忆, follower 经其 own consolidate 生成, 跳过避免双重摘要)
@@ -447,6 +457,57 @@ mod tests {
             op: "guideline_replay".into(),
             payload: "not-json".into(),
             at: 310,
+        }];
+        let out = replay_wops(&sink, &entries).await;
+        assert_eq!(out.applied, 0);
+        assert!(out.permanent, "corrupt payload is permanent, not transient");
+    }
+
+    // #74 follow-up: supersede wop = full-item overwrite (valid_until stamped,
+    // weight downweighted, admission marked); corrupt payload = permanent.
+    #[tokio::test]
+    async fn replay_supersede_writes_item() {
+        let sink = FakeSink::new();
+        let mut item = sample_item();
+        item.valid_until = Some(1_000);
+        item.weight = 0.1;
+        item.admission = Some(fm_core::AdmissionRecord {
+            accepted: false,
+            score: 1.0,
+            reason: "superseded-by-ix-1".into(),
+            gate_version: 1,
+        });
+        let payload = serde_json::to_string(&item).unwrap();
+        let entries = vec![WopEntry {
+            seq: 11,
+            op: "supersede".into(),
+            payload,
+            at: 320,
+        }];
+        let out = replay_wops(&sink, &entries).await;
+        assert_eq!(out.applied, 1);
+        assert!(!out.failed);
+        assert!(
+            sink.vectors.lock().unwrap().is_empty(),
+            "vector untouched by supersede"
+        );
+        let puts = sink.puts.lock().unwrap();
+        assert_eq!(puts.len(), 1);
+        assert_eq!(puts[0].valid_until, Some(1_000));
+        assert_eq!(
+            puts[0].admission.as_ref().unwrap().reason,
+            "superseded-by-ix-1"
+        );
+    }
+
+    #[tokio::test]
+    async fn replay_supersede_bad_payload_permanent() {
+        let sink = FakeSink::new();
+        let entries = vec![WopEntry {
+            seq: 12,
+            op: "supersede".into(),
+            payload: "not-json".into(),
+            at: 320,
         }];
         let out = replay_wops(&sink, &entries).await;
         assert_eq!(out.applied, 0);
