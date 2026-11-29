@@ -21,6 +21,13 @@ Internal path-dep private ecosystem (not on crates.io); versions tag + GitHub re
 
 ## [Unreleased]
 
+## [1.14.2] — 2026-11-29
+
+PATCH release — docs-only follow-up to the fault-injection audit (#76). Zero code/API/schema change; crate versions bumped for release bookkeeping.
+
+- **fm-py no-builder-parity note (#76)**: the issue's verification found the Episodic near-duplicate admission gate (#57) is assembled only in `fm-server/src/engine_builder.rs` — the deprecated, frozen fm-py binding (v1.9.0 M10) does not read `FUSION_MEMORY_ADMISSION_GATE`, so near-duplicates accepted by the server path's gate are stored through the binding. Reporter's server-surface re-run confirmed the #74 triage fully holds on fm-server (finding 3 handled as designed: gate rejected 2/3 paraphrases at write time); the binding numbers were an artifact of the frozen path. `crates/fm-py` crate docs now state explicitly: env/config-driven engine assembly is fm-server-only, the binding has no builder parity, and parity-sensitive benchmarks must run against the fm-server HTTP surface.
+- **Threshold calibration published (#74/#76)**: measured real-bge-m3 cosine for natural paraphrases of one fact sits at 0.93-0.96 (three "March 13 deadline" variants: 0.9574 / 0.9452 / 0.9326) — the 0.95 admission gate and 0.97 consolidation near-dup merge fire on tight rewrites, not loose paraphrase. Loose variants are deliberately kept as separate corroborating memories (corroboration count raises consolidation confidence). Noted at `DEFAULT_DUP_SIM` (fm-engine admission) and in the fm-py crate docs.
+
 ## [1.14.1] — 2026-11-29
 
 PATCH release — write-path correctness fixes from the external fault-injection audit (issue #74: 4 measured gaps; 2 fixed, 2 ruled intended boundary). No schema, wire-contract, or API change.
