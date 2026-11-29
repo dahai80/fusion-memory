@@ -1525,6 +1525,88 @@ impl MemoryEngine {
                 }
             }
         }
+        // #74 follow-up: deterministic caller-owned invalidation —
+        // interaction.metadata.supersedes = [memory_id, ...] marks prior
+        // memories as superseded by this commit (model-free, Rule 5).
+        // Mechanism: valid_until = now — the M3 validity path then applies the
+        // x0.1 expired factor in retrieval scoring immediately (item.weight is
+        // NOT read by fuse_score4/freshness_of, so a weight-only downweight
+        // would rank identically until consolidation recycle); weight x0.1
+        // additionally accelerates θ_drop recycle. Admission-marked
+        // `superseded-by-<interaction-id>`, idempotent (already-marked rows
+        // skip), system-authority rows exempt, tenant-scoped (#16 — a commit
+        // may only invalidate memories in its own tenant), full-item wop so
+        // followers sync, audited `superseded`.
+        let supersede_ids: Vec<String> = interaction
+            .metadata
+            .get("supersedes")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut superseded = 0usize;
+        for target in &supersede_ids {
+            let Some(mut up) = self.persist.get_memory(target).ok().flatten() else {
+                warn!(target = %target, "supersedes: target memory not found, skip");
+                continue;
+            };
+            if up.tenant != interaction.tenant {
+                warn!(target = %target, "supersedes: cross-tenant target refused");
+                continue;
+            }
+            if up.authority == SafetyAuthority::System {
+                warn!(target = %target, "supersedes: system-authority target exempt");
+                continue;
+            }
+            if up
+                .admission
+                .as_ref()
+                .is_some_and(|r| r.reason.starts_with("superseded-by-"))
+            {
+                debug!(target = %target, "supersedes: already marked, idempotent skip");
+                continue;
+            }
+            up.weight *= 0.1;
+            // Never extend an existing window: keep an earlier valid_until.
+            up.valid_until = Some(match up.valid_until {
+                Some(existing) => existing.min(now),
+                None => now,
+            });
+            up.admission = Some(AdmissionRecord {
+                accepted: false,
+                score: 1.0,
+                reason: format!("superseded-by-{}", interaction.id),
+                gate_version: crate::admission::GATE_VERSION,
+            });
+            let payload = serde_json::to_string(&up).unwrap_or_default();
+            if let Err(e) = self
+                .persist
+                .put_memory_with_wop(&up, "supersede", &payload, now)
+            {
+                warn!(target = %target, error = %e, "supersedes: downweight write failed, skip");
+                continue;
+            }
+            if let Err(e) = self.persist.append_audit(
+                now,
+                session_id,
+                "superseded",
+                target,
+                &format!("by={}", interaction.id),
+            ) {
+                warn!(error = %e, "supersedes: audit append failed, non-fatal");
+            }
+            superseded += 1;
+            info!(target = %target, by = %interaction.id, "supersedes: prior memory invalidated");
+        }
+        if !supersede_ids.is_empty() {
+            info!(
+                requested = supersede_ids.len(),
+                superseded, "supersedes pass done"
+            );
+        }
         info!(
             interaction = %interaction.id,
             turns = interaction.turns.len(),
@@ -3464,6 +3546,83 @@ mod tests {
         let m2 = eng.get_memory(ids2[0].as_str()).await.unwrap().unwrap();
         assert_eq!(m2.valid_from, None);
         assert_eq!(m2.valid_until, None);
+    }
+
+    // #74 follow-up: metadata.supersedes invalidates prior memories deterministically.
+    #[tokio::test]
+    async fn commit_supersedes_invalidates_targets() {
+        let eng = tmp_engine(16);
+        let ids = eng
+            .commit_episodic_memory("sess-1", &sample_interaction("ix-old", 1))
+            .await
+            .unwrap();
+        let mut ix = sample_interaction("ix-new", 1);
+        ix.metadata = serde_json::json!({"supersedes": [ids[0].as_str()]});
+        eng.commit_episodic_memory("sess-1", &ix).await.unwrap();
+        let m = eng.get_memory(ids[0].as_str()).await.unwrap().unwrap();
+        let rec = m
+            .admission
+            .expect("superseded target must be admission-marked");
+        assert!(!rec.accepted);
+        assert!(rec.reason.starts_with("superseded-by-"));
+        assert!(m.weight < 1.0);
+        // M3 path: valid_until stamped → validity_of applies the x0.1 expired
+        // factor in retrieval scoring immediately (weight alone is not ranked).
+        assert!(m.valid_until.is_some(), "supersede must stamp valid_until");
+        // idempotent: a second supersedes must not shrink the weight again
+        let mut ix2 = sample_interaction("ix-newer", 1);
+        ix2.metadata = serde_json::json!({"supersedes": [ids[0].as_str()]});
+        eng.commit_episodic_memory("sess-1", &ix2).await.unwrap();
+        let m2 = eng.get_memory(ids[0].as_str()).await.unwrap().unwrap();
+        assert_eq!(m2.weight, m.weight);
+        assert_eq!(
+            m2.admission.unwrap().reason,
+            format!("superseded-by-{}", ix.id)
+        );
+        // unknown target: no-op, commit still succeeds
+        let mut ix3 = sample_interaction("ix-ghost", 1);
+        ix3.metadata = serde_json::json!({"supersedes": ["ghost-id"]});
+        eng.commit_episodic_memory("sess-1", &ix3).await.unwrap();
+    }
+
+    // #74 follow-up: cross-tenant supersedes is refused (#16 — a commit may
+    // only invalidate memories in its own tenant).
+    #[tokio::test]
+    async fn supersedes_refuses_cross_tenant_target() {
+        let eng = tmp_engine(16);
+        let ids = eng
+            .commit_episodic_memory("sess-1", &sample_interaction("ix-ta", 1))
+            .await
+            .unwrap();
+        let mut m = eng.get_memory(ids[0].as_str()).await.unwrap().unwrap();
+        m.tenant = "tenant-B".into();
+        let weight_before = m.weight;
+        eng.persist.put_memory(&m).unwrap();
+        let mut ix = sample_interaction("ix-tb", 1);
+        ix.metadata = serde_json::json!({"supersedes": [ids[0].as_str()]});
+        eng.commit_episodic_memory("sess-1", &ix).await.unwrap();
+        let after = eng.get_memory(ids[0].as_str()).await.unwrap().unwrap();
+        assert!(after.admission.is_none(), "cross-tenant target untouched");
+        assert_eq!(after.weight, weight_before);
+        assert!(after.valid_until.is_none());
+    }
+
+    // #74 follow-up: system-authority rows are exempt from caller supersedes.
+    #[tokio::test]
+    async fn supersedes_exempts_system_authority() {
+        let eng = tmp_engine(16);
+        let mut ix_old = sample_interaction("ix-sys", 1);
+        ix_old.metadata = serde_json::json!({"authority": "system"});
+        let ids = eng.commit_episodic_memory("sess-1", &ix_old).await.unwrap();
+        let mut ix_new = sample_interaction("ix-over", 1);
+        ix_new.metadata = serde_json::json!({"supersedes": [ids[0].as_str()]});
+        eng.commit_episodic_memory("sess-1", &ix_new).await.unwrap();
+        let m = eng.get_memory(ids[0].as_str()).await.unwrap().unwrap();
+        let marked = m
+            .admission
+            .map(|r| r.reason.starts_with("superseded-by-"))
+            .unwrap_or(false);
+        assert!(!marked, "system-authority target must not be invalidated");
     }
 
     // ---- 实体抽取注入测试 ----
