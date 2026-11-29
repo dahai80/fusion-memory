@@ -21,6 +21,16 @@ Internal path-dep private ecosystem (not on crates.io); versions tag + GitHub re
 
 ## [Unreleased]
 
+## [1.14.1] — 2026-11-29
+
+PATCH release — write-path correctness fixes from the external fault-injection audit (issue #74: 4 measured gaps; 2 fixed, 2 ruled intended boundary). No schema, wire-contract, or API change.
+
+- **Fixed — near-duplicate consolidation dedupe (finding 3)**: `consolidate_merge` required a shared entity between source and target, so entity-free paraphrases (or paraphrases whose extraction yields different entities) never merged even at similarity 1.0 — `merged: 0` with 3 near-identical facts still retrieved as separate blocks. Merge now also fires on near-identical content (`cosine ≥ 0.97`, new `MERGE_NEAR_DUP_THRESHOLD`) without the shared-entity requirement; the merge reason records `ann-near-dup` vs the existing `ann-sim+shared-entity`. Distinct facts (different content) are unaffected.
+- **Fixed — recency tie-break in retrieval ranking (finding 4, partial)**: context blocks sorted by fused score only; exact score ties (e.g. stale vs newer fact with equal cosine/bm25/freshness) fell back to arbitrary `interaction_id` order, so a stale value could answer first for "current"-style queries. Ties now deterministically prefer the block with the newest `created_timestamp`.
+- **Ruled intended — stale contradiction invalidation (finding 1)**: superseding a fact is caller-owned through M3 validity windows (`valid_from`/`valid_until` via commit metadata; expired rows are downweighted ×0.1, never deleted). Automatic contradiction detection between two free-text statements requires an NLI model call, which is outside fusion-memory's deterministic no-model-call boundary (Rule 5). Documented in README.
+- **Ruled intended — cross-entity near-misses in top-k (finding 2)**: top-k retrieval returns cosine-close rows from other entities by design; rank 0 was correct in the measurement. The keyword (BM25) and graph-affinity arms are the mitigations; consumers wanting entity isolation should pass query entities (graph arm) or consume top-1. A disjoint-entity ranking penalty would require re-running the retrieval-quality ablation gates and is not adopted in this patch.
+- **Acceptance**: 2 new tests (entity-free near-dup merge with `ann-near-dup` reason; score-tie prefers newer block), `consolidate_no_merge_different_entity` updated for the near-dup semantics (distinct content still never merges). 616 offline tests / 42 suites green (was 614).
+
 ## [1.14.0] — 2026-11-26
 
 MINOR release — lesson/guideline pipeline with a mandatory regression-tax gate (issue #72; source: office-research frontier-watch #5, arxiv Self-Distilled Memory 2611.26361 / GrepMem 2611.25123 / IBM CUGA altk-evolve pattern). Additive only; schema v12 (3 guarded ALTERs `guideline_status`/`failure_mode`/`merge_count`, no wire-contract change). Four new RPCs (UDS + HTTP): `distill_lessons`, `promote_guideline`, `evaluate_guideline`, `list_guidelines`. No new envs.
