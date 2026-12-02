@@ -18,7 +18,7 @@ source_of_truth:
 
 > **[English](README.md)** | 中文
 
-> **当前版本：v1.16.0** — 派生货币第二跳（PR #81）：某事实被 supersedes 失效标注后，**派生自**它的记忆（sources 引用 + merge 吸收，租户作用域）在失效成功后获得 `stale_sources` 标注（目标 id，全量 wop `supersede_cascade` + 审计 `supersede/cascade`）——闭合"记忆新鲜、计划陈旧"失败模式：被取代行以 ×0.1 保持可读，无此标注时其派生记忆看似新鲜实则立足已废。从 `cascade_forget` 抽出共享 `annotate_stale_dependents` 助手（forget 路径零行为变化）；best-effort，按 (依赖项，来源) 幂等；零 wire/env 变更、零模型调用。此前 v1.15.1 — supersedes × 准入门交互修复（issue #79）：携带 `metadata.supersedes` 的纠正性 commit 会被 #57 准入门以 `low-novelty`/`duplicate` 拒绝——纠正性替换与它所取代的陈旧事实语义相近，门开着时陈旧行被降权但替换永远不落库。修复 = 作用域豁免、门保持武装：携带 supersedes 的 commit 在 KNN 扫描中剔除被取代行的向量（超采样 `k = 豁免数 + 1`），Jaccard 臂剔除同 session 同内容轨迹；对其余所有行门禁拒绝行为不变；豁免集与 supersedes pass 拒绝条件镜像（仅同租户、system 权威豁免）；确定性零模型调用。
+> **当前版本：v1.16.1** — 纯文档生态协调（issue #82，fusion-code 跨项目备注）：fusion-memory 不维护平行的工具活动事件 schema（工具活动经 `Interaction.turns[].tool_calls` 进入，冻结的 v1 摄入 wire 格式而非事件日志——无可分叉之物）；若 fm-server 或未来 crate 需消费外部工具活动流，指定上游输入格式为 fusion-code 的 L2 event manifest（schema v1，生产方 = fusion-code，schema 变更先落那边），更丰富的派生态保留在 fusion-memory 自有存储。此前 v1.16.0
 
 Fusion 生态（"一核九端"）系统级长/短期记忆与认知图谱中枢。解决 Agent 跨 session 状态断层、重复提问、context window 爆炸，目标：越用越懂用户。
 
@@ -603,3 +603,9 @@ UDS JSON-RPC（sock 0600，B6）+ HTTP（axum 强制 Bearer，B5，端口 11435�
 - 4 空格缩进，无 docstring（`//!` 模块文档 + 行内注释）
 - `tracing` 日志，`anyhow`（应用）+ `thiserror`（库）
 - 失败可见，不静默吞错
+
+## 外部事件流（生态协调）
+
+fusion-memory **不维护**平行的工具活动事件 schema。工具活动经 `Interaction.turns[].tool_calls`（`ToolCall{name, args, result_summary}`）进入——这是冻结的 v1 摄入 wire 格式，不是事件日志——因此不存在会与生态分叉的 sidecar schema。
+
+若 fm-server（或未来 crate）需要消费外部工具活动事件流，指定上游输入格式为 **fusion-code 的 L2 event manifest**（fusion-code#462，按 session 追加式 sidecar，开关 `FUSION_CODE_L2_MANIFEST=1`）：schema v1 字段 `schema_version, ts, kind, tool?, tool_use_id?, is_error?, digest?, uuid`。协调裁定（issue #82）：fusion-code 是生产方——schema 变更先落在那边；fusion-memory 在自己的库里保留更丰富的派生态（embedding、重要度、衰减），manifest 只是上游喂入（运行时视图，非记忆存储）。首个消费先例：fusion-code#467（StopLoss monitor）。

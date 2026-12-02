@@ -18,7 +18,7 @@ source_of_truth:
 
 > **English** | **[中文](README_CN.md)**
 
-> **Current version: v1.16.0** — derivation-currency hop 2 (PR #81): memories **derived from** a superseded fact (sources citations + merge absorption, tenant-scoped) are annotated `stale_sources` with the superseded target id after a successful invalidation (full-item wop `supersede_cascade` + audited `supersede/cascade`) — closes the "fresh memory, stale plan" failure mode: the superseded row stays readable at x0.1, so without the annotation its derivatives look fresh while resting on deprecated ground. Shared `annotate_stale_dependents` helper extracted from `cascade_forget` (forget path unchanged, zero behavior change); best-effort, idempotent per (dependent, source); no wire/env change, zero model calls. Previously: v1.15.1 — supersedes × admission-gate interaction fix (issue #79): a corrective commit carrying `metadata.supersedes` was rejected by the #57 admission gate (`low-novelty`/`duplicate`) because the replacement is semantically close to the stale fact it replaces — with the gate on, the stale row was downweighted but the correction never landed. Fix = scoped exemption, gate stays armed: for supersedes-carrying commits the gate drops the superseded rows' vectors from the KNN scan (over-fetch `k = exempt + 1`) and equal-content same-session traces from the Jaccard arm; every other row still gate-rejects as before; the exemption set mirrors the supersedes pass refusals (same tenant, system-authority exempt); deterministic, zero model calls.
+> **Current version: v1.16.1** — docs-only ecosystem coordination (issue #82, cross-project note from fusion-code): fusion-memory does not maintain a parallel tool-activity event schema (tool activity enters via `Interaction.turns[].tool_calls`, the frozen v1 ingest wire format, not an event log — nothing to fork); if fm-server or a future crate consumes an external tool-activity feed, the designated upstream input format is fusion-code's L2 event manifest (schema v1, producer = fusion-code, schema changes land there first), with richer derived state kept in fusion-memory's own store. Previously: v1.16.0
 
 The system-level long/short-term memory and cognitive graph hub of the Fusion ecosystem ("一核九端"). Solves the Agent cross-session state gap, repeated questions, and context-window blowup. Goal: the more it is used, the better it knows the user.
 
@@ -613,3 +613,9 @@ UDS JSON-RPC (sock 0600, B6) + HTTP (axum enforced Bearer, B5, port 11435) concu
 - 4-space indentation, no docstrings (`//!` module docs + inline comments)
 - `tracing` logging, `anyhow` (application) + `thiserror` (library)
 - Fail visibly, no silent error swallowing
+
+## External event feeds (ecosystem coordination)
+
+fusion-memory does **not** maintain a parallel tool-activity event schema. Tool activity enters through `Interaction.turns[].tool_calls` (`ToolCall{name, args, result_summary}`) — the frozen v1 ingest wire format, not an event log — so there is no sidecar schema that could fork from the rest of the ecosystem.
+
+If fm-server (or a future crate) consumes an external tool-activity event feed, the designated upstream input format is **fusion-code's L2 event manifest** (fusion-code#462, append-only per-session sidecar, flag `FUSION_CODE_L2_MANIFEST=1`): schema v1 fields `schema_version, ts, kind, tool?, tool_use_id?, is_error?, digest?, uuid`. Coordination ruling (issue #82): fusion-code is the producer — schema changes land there first; fusion-memory keeps richer derived state (embeddings, importance, decay) in its own store and treats the manifest as the upstream feed, a runtime view rather than a memory store. First consumer precedent: fusion-code#467 (StopLoss monitor).

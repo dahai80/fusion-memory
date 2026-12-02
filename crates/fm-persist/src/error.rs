@@ -147,15 +147,21 @@ mod tests {
         use r2d2_sqlite::SqliteConnectionManager;
         use std::time::Duration;
         let mgr = SqliteConnectionManager::memory();
+        // min_idle(0): build() must not block on initial connection creation —
+        // under full-suite parallel load that raced the 100ms timeout and
+        // failed the pool build itself (observed flake). Connections are
+        // created lazily on first get instead.
         let pool = Pool::builder()
             .max_size(1)
-            .connection_timeout(Duration::from_millis(100))
+            .min_idle(Some(0))
+            .connection_timeout(Duration::from_secs(5))
             .build(mgr)
             .expect("pool");
-        // 持有唯一连接, 让第二个 get 超时 (get() 用 configured connection_timeout)
+        // 持有唯一连接 (5s 宽限窗口, 满载机器下初次建连也稳), 让第二个 get 超时。
         let _held = pool.get().expect("first conn");
         let t0 = std::time::Instant::now();
-        let res = pool.get();
+        // 短超时经 get_timeout 显式触发 (池已满, 无连接可建, ~100ms 必超时)。
+        let res = pool.get_timeout(Duration::from_millis(100));
         let elapsed = t0.elapsed();
         assert!(res.is_err(), "second get must time out, got {res:?}");
         // Load-tolerant bound: full-suite parallel runs starve the scheduler
