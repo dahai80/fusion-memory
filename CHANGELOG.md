@@ -21,6 +21,13 @@ Internal path-dep private ecosystem (not on crates.io); versions tag + GitHub re
 
 ## [Unreleased]
 
+## [1.16.1] — 2026-12-02
+
+PATCH release — docs-only ecosystem coordination (#82, cross-project note from fusion-code research). Zero code/API/schema change; crate versions bumped for release bookkeeping.
+
+- **Tool-activity schema ruling (#82)**: fusion-memory does not maintain a parallel tool-activity event schema — tool activity enters through `Interaction.turns[].tool_calls` (frozen v1 ingest wire format, not an event log), so no sidecar schema exists that could fork. New README/README_CN section "External event feeds (ecosystem coordination)": if fm-server (or a future crate) consumes an external tool-activity event feed, the designated upstream input format is **fusion-code's L2 event manifest** (fusion-code#462, schema v1: `schema_version, ts, kind, tool?, tool_use_id?, is_error?, digest?, uuid`); fusion-code is the producer (schema changes land there first), fusion-memory keeps richer derived state (embeddings, importance, decay) in its own store and treats the manifest as a runtime-view feed, not a memory store.
+- **Flaky test fix** (found during this branch's gate run): `p1_9_pool_get_timeout_returns_busy_not_block` (fm-persist) — r2d2 `Pool::build()` blocks on initial connection creation and `min_idle` defaults to `max_size`, so under full-suite parallel load the pool build itself raced the 100ms `connection_timeout` and failed. Fix: `min_idle(Some(0))` (build creates no connections), first get gets a 5s window, second get triggers the short timeout explicitly via `get_timeout(100ms)` (pool full, no connection can be created, deterministic timeout). 3 consecutive runs stable.
+
 ## [1.16.0] — 2026-11-30
 
 MINOR release — derivation-currency hop 2 for supersedes invalidation (PR #81): memories derived from a superseded fact are annotated `stale_sources` so consumers can see the derivation is deprecated without reading the target itself.
