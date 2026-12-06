@@ -21,6 +21,12 @@ Internal path-dep private ecosystem (not on crates.io); versions tag + GitHub re
 
 ## [Unreleased]
 
+## [1.16.2] — 2026-12-06
+
+PATCH release — docs-only follow-up to the #82 coordination ruling (#84, folded-views schema proposal from fusion-code#472 item 3). Zero code/API/schema change; crate versions bumped for release bookkeeping.
+
+- **Shared-schema ruling (#84)**: of the three options — (a) consume the L2 event manifest directly, (b) define a minimal shared event schema fusion-code writes to, (c) keep separate schemas and bridge later — fusion-memory rules **(c)**. No memory-side event schema exists to fork and no manifest consumer exists in fusion-memory today (direct adoption would be speculative); a memory-owned shared schema would invert producer ownership. Tool activity reaches memory through the existing commit path (`Interaction.turns[].tool_calls`); if folded-view ingestion into long-term memory is wanted later, the follow-up design is a bridge that distills manifest events into `Interaction` commits — the manifest schema stays fusion-code-owned. Ruling appended to the README/README_CN section "External event feeds (ecosystem coordination)".
+
 ## [1.16.1] — 2026-12-02
 
 PATCH release — docs-only ecosystem coordination (#82, cross-project note from fusion-code research). Zero code/API/schema change; crate versions bumped for release bookkeeping.

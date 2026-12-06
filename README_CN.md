@@ -609,3 +609,5 @@ UDS JSON-RPC（sock 0600，B6）+ HTTP（axum 强制 Bearer，B5，端口 11435�
 fusion-memory **不维护**平行的工具活动事件 schema。工具活动经 `Interaction.turns[].tool_calls`（`ToolCall{name, args, result_summary}`）进入——这是冻结的 v1 摄入 wire 格式，不是事件日志——因此不存在会与生态分叉的 sidecar schema。
 
 若 fm-server（或未来 crate）需要消费外部工具活动事件流，指定上游输入格式为 **fusion-code 的 L2 event manifest**（fusion-code#462，按 session 追加式 sidecar，开关 `FUSION_CODE_L2_MANIFEST=1`）：schema v1 字段 `schema_version, ts, kind, tool?, tool_use_id?, is_error?, digest?, uuid`。协调裁定（issue #82）：fusion-code 是生产方——schema 变更先落在那边；fusion-memory 在自己的库里保留更丰富的派生态（embedding、重要度、衰减），manifest 只是上游喂入（运行时视图，非记忆存储）。首个消费先例：fusion-code#467（StopLoss monitor）。
+
+后续协调裁定（issue #84，folded views 提案 fusion-code#472 第 3 项）：三选一——(a) 直接消费 manifest、(b) 定义由 fusion-code 写入的最小共享事件 schema、(c) 各自保留 schema 后续桥接——fusion-memory 裁定 **(c)**。memory 侧不存在可分叉的事件 schema，今天也没有 manifest 消费者，直接采纳属于投机设计；由 memory 侧定义共享 schema 则倒置生产方所有权。工具活动仍走既有 commit 路径（`Interaction.turns[].tool_calls`）进入；若未来需要把 folded views 摄入长期记忆，后续设计是桥接层把 manifest 事件蒸馏成 `Interaction` commit——manifest schema 归 fusion-code 所有，fusion-memory 不采纳任何部分。
