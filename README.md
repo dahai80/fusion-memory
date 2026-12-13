@@ -18,7 +18,7 @@ source_of_truth:
 
 > **English** | **[中文](README_CN.md)**
 
-> **Current version: v1.16.1** — docs-only ecosystem coordination (issue #82, cross-project note from fusion-code): fusion-memory does not maintain a parallel tool-activity event schema (tool activity enters via `Interaction.turns[].tool_calls`, the frozen v1 ingest wire format, not an event log — nothing to fork); if fm-server or a future crate consumes an external tool-activity feed, the designated upstream input format is fusion-code's L2 event manifest (schema v1, producer = fusion-code, schema changes land there first), with richer derived state kept in fusion-memory's own store. Previously: v1.16.0
+> **Current version: v1.16.3** — docs-only (CLAUDE.md current-status refresh: milestone list brought up to v1.16.2, new "Cross-cutting release patterns" section, `CHANGELOG.md` designated as the per-release source of truth; full acceptance gate re-verified on Ubuntu 26.04). Previously: v1.16.2 shared-schema coordination ruling (issue #84) — of (a) consume the L2 manifest directly / (b) shared event schema / (c) keep separate schemas and bridge later, fusion-memory rules **(c)** (see "External event feeds"). Previously: v1.16.1 docs-only ecosystem coordination (issue #82, cross-project note from fusion-code): fusion-memory does not maintain a parallel tool-activity event schema (tool activity enters via `Interaction.turns[].tool_calls`, the frozen v1 ingest wire format, not an event log — nothing to fork); if fm-server or a future crate consumes an external tool-activity feed, the designated upstream input format is fusion-code's L2 event manifest (schema v1, producer = fusion-code, schema changes land there first), with richer derived state kept in fusion-memory's own store.
 
 The system-level long/short-term memory and cognitive graph hub of the Fusion ecosystem ("一核九端"). Solves the Agent cross-session state gap, repeated questions, and context-window blowup. Goal: the more it is used, the better it knows the user.
 
@@ -369,6 +369,16 @@ Temporal validity (fresh over stale duplicates): full fusion **40/40** queries v
 | `fm-py` | PyO3 Python binding |
 | `fm-cli` | CLI ops/import/query |
 | `fm-cluster` | M6 cluster sync: leader/follower roles + wop_log replication + TCP transport + manual failover; v1.0.0 B-2 auto failover election (`election` module, leader-lease + term + quorum) |
+
+## Quick Start
+
+```bash
+cargo build --release                        # builds target/release/fm-server
+FUSION_MEMORY_API_KEY=<key> ./start.sh start # HTTP :11435 + UDS JSON-RPC (FUSION_MEMORY_STUB=1 runs offline)
+./start.sh doctor                            # port / sock / mlx reachability
+```
+
+`start.sh` subcommands: `start | stop | restart | status | log [-f] | doctor`. The HTTP plane is Bearer-authenticated (`FUSION_MEMORY_API_KEY`); the UDS socket stays trusted-local. Embedding defaults to real bge-m3 via fusion-mlx (`[embed]` TOML or `FUSION_MEMORY_MLX_API_KEY`); set `FUSION_MEMORY_STUB=1` for an offline stub run.
 
 ## Build
 
