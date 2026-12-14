@@ -18,7 +18,7 @@ source_of_truth:
 
 > **[English](README.md)** | 中文
 
-> **当前版本：v1.16.1** — 纯文档生态协调（issue #82，fusion-code 跨项目备注）：fusion-memory 不维护平行的工具活动事件 schema（工具活动经 `Interaction.turns[].tool_calls` 进入，冻结的 v1 摄入 wire 格式而非事件日志——无可分叉之物）；若 fm-server 或未来 crate 需消费外部工具活动流，指定上游输入格式为 fusion-code 的 L2 event manifest（schema v1，生产方 = fusion-code，schema 变更先落那边），更丰富的派生态保留在 fusion-memory 自有存储。此前 v1.16.0
+> **当前版本：v1.16.3** — advisor 结果回写契约（issue #86，fusion-gateway#820-#823 伴生）：本地模型反复失败、经云端 advisor 升级解开后，解法通过既有 surface 记忆——不新增 RPC（episode 级经 `commit` 写 metadata-only 内容，跨 episode 经 `distill_lessons`/`promote_guideline` 聚合，结果验证 = 回归税门 `evaluate_guideline`，升级前召回经 `list_guidelines` + `retrieve`）。此前 v1.16.2
 
 Fusion 生态（"一核九端"）系统级长/短期记忆与认知图谱中枢。解决 Agent 跨 session 状态断层、重复提问、context window 爆炸，目标：越用越懂用户。
 
@@ -611,3 +611,13 @@ fusion-memory **不维护**平行的工具活动事件 schema。工具活动经 
 若 fm-server（或未来 crate）需要消费外部工具活动事件流，指定上游输入格式为 **fusion-code 的 L2 event manifest**（fusion-code#462，按 session 追加式 sidecar，开关 `FUSION_CODE_L2_MANIFEST=1`）：schema v1 字段 `schema_version, ts, kind, tool?, tool_use_id?, is_error?, digest?, uuid`。协调裁定（issue #82）：fusion-code 是生产方——schema 变更先落在那边；fusion-memory 在自己的库里保留更丰富的派生态（embedding、重要度、衰减），manifest 只是上游喂入（运行时视图，非记忆存储）。首个消费先例：fusion-code#467（StopLoss monitor）。
 
 后续协调裁定（issue #84，folded views 提案 fusion-code#472 第 3 项）：三选一——(a) 直接消费 manifest、(b) 定义由 fusion-code 写入的最小共享事件 schema、(c) 各自保留 schema 后续桥接——fusion-memory 裁定 **(c)**。memory 侧不存在可分叉的事件 schema，今天也没有 manifest 消费者，直接采纳属于投机设计；由 memory 侧定义共享 schema 则倒置生产方所有权。工具活动仍走既有 commit 路径（`Interaction.turns[].tool_calls`）进入；若未来需要把 folded views 摄入长期记忆，后续设计是桥接层把 manifest 事件蒸馏成 `Interaction` commit——manifest schema 归 fusion-code 所有，fusion-memory 不采纳任何部分。
+
+## Advisor 结果回写（网关 advisor 升级回路）
+
+上游控制面（fusion-gateway advisor 升级，fusion-gateway#820-#823）在本地模型反复失败、经云端 advisor 解开后，解法通过**既有 surface 记忆——不新增 RPC**（issue #86 裁定：模式存取本就是 memory 的核心能力；平行写路径只会重复 `commit`/`retrieve`，零新增能力）：
+
+- **写入（episode 级）**：`commit`，turn 内容只含结构化摘要（错误码、失败产物类型、最小复现签名、advisor 根因、已应用修复、验证标志），绝不携带原始 prompt/completion 载荷。自由字段 `interaction.metadata` 只驱动 commit 行为（`scope`/`authority`/`persistence`）；描述符本体放内容里（`MemoryItem` 设计上无自由 metadata 字段）。
+- **写入（跨 episode）**：`distill_lessons`，`failure_mode` = 错误模式聚类；`promote_guideline` 把同模式 lessons 合并成一条 guideline。
+- **结果验证**：`evaluate_guideline {memory_id, success_with, success_without, regressions}` 即验证标志——净收益 `(with − without) − regressions > 0` 才转 `live`；被拒修复不再注入。
+- **召回（升级前）**：`list_guidelines {status: "live"}` 取聚合后的按模式指南，`retrieve {text: <错误签名>}` 取 episode 级命中——比第二次 advisor 往返便宜。
+- **衰减**：条目就是普通 memory——既有遗忘曲线策略原样生效（无需新配置）。

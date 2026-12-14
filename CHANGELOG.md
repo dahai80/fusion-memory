@@ -21,6 +21,15 @@ Internal path-dep private ecosystem (not on crates.io); versions tag + GitHub re
 
 ## [Unreleased]
 
+## [1.16.3] — 2026-12-14
+
+PATCH release — advisor outcome writeback contract for the fusion-gateway advisor escalation loop (issue #86, companion to fusion-gateway#820-#823). Zero code/API/schema change: the contract runs entirely on the existing surface; crate versions bumped for release bookkeeping.
+
+- **Ruling (#86)**: no new RPC — pattern storage/retrieval is memory's core competency and a parallel write path would duplicate `commit`/`retrieve` with zero added capability. The gateway stays a pure routing control plane and emits only the escalation event.
+- **Contract documented** (README/README_CN new section "Advisor outcome writeback (gateway advisor loop)"): episode-level write via `commit` with metadata-only content (error code, artifact kind, repro signature, advisor root-cause, applied fix, verification flag — never raw prompt/completion payloads); cross-episode aggregation via `distill_lessons` (failure_mode = error-pattern cluster) + `promote_guideline`; outcome verification = the regression-tax gate `evaluate_guideline` (live only if net gain > 0, rejected fixes never re-injected); pre-escalation recall via `list_guidelines {status:"live"}` + `retrieve {text: <error signature>}`; forgetting-curve decay applies unchanged.
+- **Contract test**: `crates/fm-engine/tests/advisor_outcome.rs` (2 cases) — write+recall round-trip proving the descriptor round-trips in content (`MemoryItem` has no free-form metadata field by design; interaction metadata only steers commit behavior) and stays egress-safe; guideline pipeline as the verified recall surface (verified fix goes live + visible, fix eaten by regressions rejected + hidden).
+- 628 offline tests / 43 suites green (was 626/42).
+
 ## [1.16.2] — 2026-12-06
 
 PATCH release — docs-only follow-up to the #82 coordination ruling (#84, folded-views schema proposal from fusion-code#472 item 3). Zero code/API/schema change; crate versions bumped for release bookkeeping.
