@@ -1273,6 +1273,232 @@ impl MemoryEngine {
             .collect())
     }
 
+    // #88: fast-cycle immunization — producer-fed error-pattern rules as
+    // session constraints. Boundary ruling (issue #88): producers own signal
+    // capture and confidence numbers; memory owns rule storage, dedup by
+    // pattern hash, demotion policy (TTL + repeated non-validation) and the
+    // query surface. Zero model calls (Rule 5): hashing and ranking are
+    // deterministic. Local table (op_ledger precedent): rules are
+    // re-derivable from producer events and dedup idempotently, so cluster
+    // followers re-put instead of wop replay.
+
+    fn immunization_policy() -> (u64, u64) {
+        static POLICY: std::sync::OnceLock<(u64, u64)> = std::sync::OnceLock::new();
+        *POLICY.get_or_init(|| {
+            let ttl_ms = std::env::var("FUSION_MEMORY_IMMUNIZATION_TTL_MS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(2_592_000_000);
+            let max_violations = std::env::var("FUSION_MEMORY_IMMUNIZATION_MAX_VIOLATIONS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(3);
+            (ttl_ms, max_violations)
+        })
+    }
+
+    fn immunization_pattern_hash(pattern: &str) -> (String, String) {
+        let normalized = pattern.trim();
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in normalized.bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        let hash = format!("{h:016x}");
+        (format!("immunize-{hash}"), hash)
+    }
+
+    pub fn immunization_put_core(
+        &self,
+        mut rule: fm_core::ImmunizationRule,
+        tenant: &str,
+    ) -> fm_core::MemoryResult<fm_core::ImmunizationPutOutcome> {
+        if rule.error_pattern.trim().is_empty()
+            || rule.correct_resolution.trim().is_empty()
+            || rule.source_producer.trim().is_empty()
+        {
+            return Err(fm_core::MemoryError::Unsupported(
+                "immunization_put: error_pattern, correct_resolution and source_producer must be non-empty"
+                    .into(),
+            ));
+        }
+        if !(0.0..=1.0).contains(&rule.confidence) {
+            return Err(fm_core::MemoryError::Unsupported(
+                "immunization_put: confidence must be in [0,1] (caller-supplied, memory never estimates)"
+                    .into(),
+            ));
+        }
+        let now = Self::now_ms();
+        let (ttl_ms, max_violations) = Self::immunization_policy();
+        let demoted = self
+            .persist
+            .immunization_demote_expired(tenant, now, ttl_ms, max_violations)
+            .map_err(|e| e.to_memory())?;
+        if demoted > 0 {
+            debug!(demoted, "immunization: lazy demotion on put");
+        }
+        rule.error_pattern = rule.error_pattern.trim().to_string();
+        rule.correct_resolution = rule.correct_resolution.trim().to_string();
+        rule.source_producer = rule.source_producer.trim().to_string();
+        let (rule_id, hash) = Self::immunization_pattern_hash(&rule.error_pattern);
+        rule.id = rule_id;
+        rule.pattern_hash = hash.clone();
+        let (entry, created) = self
+            .persist
+            .immunization_upsert(&rule, tenant, now)
+            .map_err(|e| e.to_memory())?;
+        if let Err(e) = self.persist.append_audit(
+            now,
+            "immunization",
+            "put",
+            &entry.id,
+            &format!(
+                "producer={} created={created} hits={} demoted_expired={demoted}",
+                entry.source_producer, entry.hit_count
+            ),
+        ) {
+            warn!(error = %e, "audit_log append failed (immunization put), non-fatal");
+        }
+        info!(
+            id = %entry.id,
+            created,
+            hits = entry.hit_count,
+            "immunization rule stored (dedup by pattern hash)"
+        );
+        Ok(fm_core::ImmunizationPutOutcome {
+            rule: entry,
+            created,
+        })
+    }
+
+    pub fn immunization_query_core(
+        &self,
+        error_signature: Option<&str>,
+        limit: u32,
+        include_demoted: bool,
+        tenant: &str,
+    ) -> fm_core::MemoryResult<Vec<fm_core::ImmunizationRule>> {
+        if limit == 0 || limit > 200 {
+            return Err(fm_core::MemoryError::Unsupported(
+                "immunization_query: limit must be 1..=200".into(),
+            ));
+        }
+        let now = Self::now_ms();
+        let (ttl_ms, max_violations) = Self::immunization_policy();
+        let demoted = self
+            .persist
+            .immunization_demote_expired(tenant, now, ttl_ms, max_violations)
+            .map_err(|e| e.to_memory())?;
+        if demoted > 0 {
+            debug!(demoted, "immunization: lazy demotion on query");
+        }
+        let sig = error_signature.map(str::trim).filter(|s| !s.is_empty());
+        let (hash, tokens) = match sig {
+            Some(s) => {
+                let (_, hash) = Self::immunization_pattern_hash(s);
+                (Some(hash), s.split_whitespace().map(String::from).collect())
+            }
+            None => (None, Vec::new()),
+        };
+        let rows = self
+            .persist
+            .immunization_list(tenant, hash.as_deref(), &tokens, include_demoted, limit)
+            .map_err(|e| e.to_memory())?;
+        debug!(
+            rules = rows.len(),
+            signature = ?sig.is_some(),
+            "immunization query (constraints for session assembly)"
+        );
+        Ok(rows)
+    }
+
+    pub fn immunization_violation_core(
+        &self,
+        error_pattern: &str,
+        tenant: &str,
+    ) -> fm_core::MemoryResult<fm_core::ImmunizationRule> {
+        if error_pattern.trim().is_empty() {
+            return Err(fm_core::MemoryError::Unsupported(
+                "immunization_violation: error_pattern must be non-empty".into(),
+            ));
+        }
+        let now = Self::now_ms();
+        let (_, hash) = Self::immunization_pattern_hash(error_pattern);
+        let entry = self
+            .persist
+            .immunization_bump_violation(tenant, &hash, now)
+            .map_err(|e| e.to_memory())?
+            .ok_or_else(|| {
+                fm_core::MemoryError::NotFound(format!(
+                    "immunization_violation: no rule for pattern {hash}"
+                ))
+            })?;
+        let (_, max_violations) = Self::immunization_policy();
+        let entry = if entry.violation_count >= max_violations && entry.status == "active" {
+            // Repeated non-validation: auto-demote (forgetting-curve aligned
+            // lifecycle), staying auditable for flywheel trace taint.
+            self.persist
+                .immunization_demote(tenant, &hash, now)
+                .map_err(|e| e.to_memory())?
+                .unwrap_or(entry)
+        } else {
+            entry
+        };
+        if let Err(e) = self.persist.append_audit(
+            now,
+            "immunization",
+            "violation",
+            &entry.id,
+            &format!(
+                "violations={} status={}",
+                entry.violation_count, entry.status
+            ),
+        ) {
+            warn!(error = %e, "audit_log append failed (immunization violation), non-fatal");
+        }
+        warn!(
+            id = %entry.id,
+            violations = entry.violation_count,
+            status = %entry.status,
+            "immunization rule violated (flywheel retraining candidate)"
+        );
+        Ok(entry)
+    }
+
+    pub fn immunization_demote_core(
+        &self,
+        error_pattern: &str,
+        tenant: &str,
+    ) -> fm_core::MemoryResult<fm_core::ImmunizationRule> {
+        if error_pattern.trim().is_empty() {
+            return Err(fm_core::MemoryError::Unsupported(
+                "immunization_demote: error_pattern must be non-empty".into(),
+            ));
+        }
+        let now = Self::now_ms();
+        let (_, hash) = Self::immunization_pattern_hash(error_pattern);
+        let entry = self
+            .persist
+            .immunization_demote(tenant, &hash, now)
+            .map_err(|e| e.to_memory())?
+            .ok_or_else(|| {
+                fm_core::MemoryError::NotFound(format!(
+                    "immunization_demote: no rule for pattern {hash}"
+                ))
+            })?;
+        if let Err(e) = self.persist.append_audit(
+            now,
+            "immunization",
+            "demote",
+            &entry.id,
+            &format!("pattern={}", entry.error_pattern),
+        ) {
+            warn!(error = %e, "audit_log append failed (immunization demote), non-fatal");
+        }
+        info!(id = %entry.id, "immunization rule demoted");
+        Ok(entry)
+    }
+
     /// #68 B5: cascade forgetting — annotate live dependents of a forgotten
     /// memory with `stale_sources`, persist via full-item wop (cascade_forget
     /// op → follower put_item replay). One hop per forget event; transitivity
@@ -2673,6 +2899,40 @@ impl fm_core::FusionMemoryEngine for MemoryEngine {
         tenant: &str,
     ) -> fm_core::MemoryResult<Vec<fm_core::GuidelineEntry>> {
         MemoryEngine::list_guidelines_core(self, status, limit, tenant)
+    }
+
+    async fn immunization_put(
+        &self,
+        rule: fm_core::ImmunizationRule,
+        tenant: &str,
+    ) -> fm_core::MemoryResult<fm_core::ImmunizationPutOutcome> {
+        MemoryEngine::immunization_put_core(self, rule, tenant)
+    }
+
+    async fn immunization_query(
+        &self,
+        error_signature: Option<&str>,
+        limit: u32,
+        include_demoted: bool,
+        tenant: &str,
+    ) -> fm_core::MemoryResult<Vec<fm_core::ImmunizationRule>> {
+        MemoryEngine::immunization_query_core(self, error_signature, limit, include_demoted, tenant)
+    }
+
+    async fn immunization_violation(
+        &self,
+        error_pattern: &str,
+        tenant: &str,
+    ) -> fm_core::MemoryResult<fm_core::ImmunizationRule> {
+        MemoryEngine::immunization_violation_core(self, error_pattern, tenant)
+    }
+
+    async fn immunization_demote(
+        &self,
+        error_pattern: &str,
+        tenant: &str,
+    ) -> fm_core::MemoryResult<fm_core::ImmunizationRule> {
+        MemoryEngine::immunization_demote_core(self, error_pattern, tenant)
     }
 
     async fn list_audit_log(

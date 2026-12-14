@@ -222,6 +222,63 @@ pub trait FusionMemoryEngine: Send + Sync {
         ))
     }
 
+    /// #88 fast-cycle immunization — store/refresh one error-pattern rule.
+    /// Dedup by (tenant, pattern_hash): re-put increments hit_count and
+    /// refreshes the resolution; a demoted row revives on fresh evidence.
+    async fn immunization_put(
+        &self,
+        _rule: crate::immunization::ImmunizationRule,
+        _tenant: &str,
+    ) -> MemoryResult<crate::immunization::ImmunizationPutOutcome> {
+        Err(crate::error::MemoryError::Unsupported(
+            "immunization_put not implemented for this engine".into(),
+        ))
+    }
+
+    /// #88: query matching immunization rules as session constraints.
+    /// `error_signature` matches by exact pattern hash first, then by
+    /// whitespace-token LIKE; empty signature = all active rules. Ranked
+    /// hit_count DESC then recency DESC, bounded by `limit`; expired/
+    /// over-violation rows are lazily demoted before the read. Demoted rows
+    /// surface only with `include_demoted`.
+    #[allow(clippy::too_many_arguments)]
+    async fn immunization_query(
+        &self,
+        _error_signature: Option<&str>,
+        _limit: u32,
+        _include_demoted: bool,
+        _tenant: &str,
+    ) -> MemoryResult<Vec<crate::immunization::ImmunizationRule>> {
+        Err(crate::error::MemoryError::Unsupported(
+            "immunization_query not implemented for this engine".into(),
+        ))
+    }
+
+    /// #88 feedback loop: a run hit the same failure after this rule was
+    /// retrieved — bumps violation_count; at the policy threshold the rule
+    /// auto-demotes (feeding flywheel retraining candidates).
+    async fn immunization_violation(
+        &self,
+        _error_pattern: &str,
+        _tenant: &str,
+    ) -> MemoryResult<crate::immunization::ImmunizationRule> {
+        Err(crate::error::MemoryError::Unsupported(
+            "immunization_violation not implemented for this engine".into(),
+        ))
+    }
+
+    /// #88 lifecycle: explicit demotion (TTL style) — demoted rules leave
+    /// the query surface but stay auditable. Idempotent.
+    async fn immunization_demote(
+        &self,
+        _error_pattern: &str,
+        _tenant: &str,
+    ) -> MemoryResult<crate::immunization::ImmunizationRule> {
+        Err(crate::error::MemoryError::Unsupported(
+            "immunization_demote not implemented for this engine".into(),
+        ))
+    }
+
     /// #64 T2: distinct namespace_key values per tenant + tier (team anchors
     /// enumeration for agent-studio). Returns keys only, never content.
     /// Empty/unknown tier → Unsupported-style error (fail-closed).

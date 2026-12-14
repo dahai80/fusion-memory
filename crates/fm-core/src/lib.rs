@@ -8,6 +8,7 @@ pub mod context;
 pub mod entity;
 pub mod error;
 pub mod guideline;
+pub mod immunization;
 pub mod interaction;
 pub mod ledger;
 pub mod memory;
@@ -21,6 +22,7 @@ pub use context::{ContextBlock, FormattedContext, RetrieveQuery};
 pub use entity::{EntityNode, EntityType};
 pub use error::{MemoryError, MemoryResult};
 pub use guideline::{DistillEpisode, GuidelineEntry, GuidelineVerdict};
+pub use immunization::{ImmunizationPutOutcome, ImmunizationRule};
 pub use interaction::{Interaction, ToolCall, Turn};
 pub use ledger::{LedgerStatus, OpClassNet, OpCostRecord};
 pub use memory::{
