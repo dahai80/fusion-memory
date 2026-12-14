@@ -222,6 +222,11 @@ pub async fn dispatch(
         "promote_guideline" => promote_guideline(params, engine, tenant).await,
         "evaluate_guideline" => evaluate_guideline(params, engine, tenant).await,
         "list_guidelines" => list_guidelines(params, engine, tenant).await,
+        // #88: fast-cycle immunization — producer-fed error-pattern rules.
+        "immunization.put" => immunization_put(params, engine, tenant).await,
+        "immunization.query" => immunization_query(params, engine, tenant).await,
+        "immunization.violation" => immunization_violation(params, engine, tenant).await,
+        "immunization.demote" => immunization_demote(params, engine, tenant).await,
         // v1.9.0 #53: governance panel — read-only scoring/forgetting parameter snapshot.
         "config" => Ok(fm_engine::scoring::governance_snapshot()),
         "health" => Ok(Value::String("ok".into())),
@@ -646,6 +651,112 @@ async fn list_guidelines(
         .await
         .map_err(|e| RpcError::from_engine(&e))?;
     serde_json::to_value(rows).map_err(|e| RpcError::internal(e.to_string()))
+}
+
+// #88: fast-cycle immunization — producers feed error-pattern rules,
+// session assembly queries them as system-level constraints.
+async fn immunization_put(
+    params: Value,
+    engine: &EngineHandle,
+    tenant: &str,
+) -> Result<Value, RpcError> {
+    #[derive(Debug, Deserialize)]
+    struct PutParams {
+        error_pattern: String,
+        correct_resolution: String,
+        source_producer: String,
+        #[serde(default = "default_immunization_confidence")]
+        confidence: f64,
+    }
+    fn default_immunization_confidence() -> f64 {
+        0.5
+    }
+    let p: PutParams =
+        serde_json::from_value(params).map_err(|e| RpcError::invalid_params(e.to_string()))?;
+    let rule = fm_core::ImmunizationRule {
+        id: String::new(),
+        pattern_hash: String::new(),
+        error_pattern: p.error_pattern,
+        correct_resolution: p.correct_resolution,
+        source_producer: p.source_producer,
+        confidence: p.confidence,
+        hit_count: 0,
+        violation_count: 0,
+        status: String::new(),
+        created_at: 0,
+    };
+    let outcome = engine
+        .immunization_put(rule, tenant)
+        .await
+        .map_err(|e| RpcError::from_engine(&e))?;
+    serde_json::to_value(outcome).map_err(|e| RpcError::internal(e.to_string()))
+}
+
+async fn immunization_query(
+    params: Value,
+    engine: &EngineHandle,
+    tenant: &str,
+) -> Result<Value, RpcError> {
+    #[derive(Debug, Deserialize)]
+    struct QueryParams {
+        #[serde(default)]
+        error_signature: Option<String>,
+        #[serde(default = "default_immunization_limit")]
+        limit: u32,
+        #[serde(default)]
+        include_demoted: bool,
+    }
+    fn default_immunization_limit() -> u32 {
+        20
+    }
+    let p: QueryParams =
+        serde_json::from_value(params).map_err(|e| RpcError::invalid_params(e.to_string()))?;
+    let rows = engine
+        .immunization_query(
+            p.error_signature.as_deref(),
+            p.limit,
+            p.include_demoted,
+            tenant,
+        )
+        .await
+        .map_err(|e| RpcError::from_engine(&e))?;
+    serde_json::to_value(rows).map_err(|e| RpcError::internal(e.to_string()))
+}
+
+async fn immunization_violation(
+    params: Value,
+    engine: &EngineHandle,
+    tenant: &str,
+) -> Result<Value, RpcError> {
+    #[derive(Debug, Deserialize)]
+    struct ViolationParams {
+        error_pattern: String,
+    }
+    let p: ViolationParams =
+        serde_json::from_value(params).map_err(|e| RpcError::invalid_params(e.to_string()))?;
+    let rule = engine
+        .immunization_violation(&p.error_pattern, tenant)
+        .await
+        .map_err(|e| RpcError::from_engine(&e))?;
+    serde_json::to_value(rule).map_err(|e| RpcError::internal(e.to_string()))
+}
+
+async fn immunization_demote(
+    params: Value,
+    engine: &EngineHandle,
+    tenant: &str,
+) -> Result<Value, RpcError> {
+    #[derive(Debug, Deserialize)]
+    struct DemoteParams {
+        error_pattern: String,
+    }
+    let p: DemoteParams =
+        serde_json::from_value(params).map_err(|e| RpcError::invalid_params(e.to_string()))?;
+    let rule = engine
+        .immunization_demote(&p.error_pattern, tenant)
+        .await
+        .map_err(|e| RpcError::from_engine(&e))?;
+    serde_json::to_value(rule).map_err(|e| RpcError::internal(e.to_string()))
 }
 
 async fn consolidate(params: Value, engine: &EngineHandle) -> Result<Value, RpcError> {

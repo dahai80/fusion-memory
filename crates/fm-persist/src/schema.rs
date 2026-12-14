@@ -221,6 +221,32 @@ CREATE TABLE IF NOT EXISTS shutdown_state (\
   reason TEXT NOT NULL DEFAULT ''\
 )";
 
+// #88: fast-cycle immunization — producer-fed error-pattern rules consumed
+// as session constraints. Local table (op_ledger precedent): rules are
+// re-derivable from producer events and dedup idempotently by
+// (tenant, pattern_hash), so cluster followers re-put instead of wop replay.
+pub const IMMUNIZATION_RULE_DDL: &str = "\
+CREATE TABLE IF NOT EXISTS immunization_rule (\
+  id INTEGER PRIMARY KEY AUTOINCREMENT,\
+  rule_id TEXT NOT NULL,\
+  tenant TEXT NOT NULL DEFAULT '',\
+  pattern_hash TEXT NOT NULL,\
+  error_pattern TEXT NOT NULL,\
+  correct_resolution TEXT NOT NULL,\
+  source_producer TEXT NOT NULL,\
+  confidence REAL NOT NULL DEFAULT 0.5,\
+  hit_count INTEGER NOT NULL DEFAULT 1,\
+  violation_count INTEGER NOT NULL DEFAULT 0,\
+  status TEXT NOT NULL DEFAULT 'active',\
+  created_at INTEGER NOT NULL,\
+  updated_at INTEGER NOT NULL,\
+  last_violation_at INTEGER,\
+  UNIQUE(tenant, pattern_hash)\
+)";
+pub const INDEX_IMMUNIZATION_TENANT: &str = "\
+CREATE INDEX IF NOT EXISTS idx_immunization_tenant \
+ON immunization_rule(tenant, status, hit_count DESC, created_at DESC)";
+
 pub const ALL_DDL: &[&str] = &[
     MEMORY_ITEM_DDL,
     ENTITY_DDL,
@@ -247,6 +273,8 @@ pub const ALL_DDL: &[&str] = &[
     OP_LEDGER_DDL,
     INDEX_OP_LEDGER_CLASS,
     SHUTDOWN_STATE_DDL,
+    IMMUNIZATION_RULE_DDL,
+    INDEX_IMMUNIZATION_TENANT,
 ];
 
 pub const ALL_PRAGMAS: &[&str] = &[PRAGMA_BUSY, PRAGMA_SYNC, PRAGMA_FK];
@@ -265,7 +293,8 @@ pub const ALL_PRAGMAS: &[&str] = &[PRAGMA_BUSY, PRAGMA_SYNC, PRAGMA_FK];
 //      (net-value ledger + auto-shutdown 状态, ALL_DDL 幂等建表)。
 // v12: #72 加 guideline_status/failure_mode/merge_count 列 (lesson/guideline pipeline
 //      + 回归税门禁; guideline_status NULL = 非 guideline 行)。
-pub const SCHEMA_VERSION: u32 = 12;
+// v13: #88 加 immunization_rule 表 (fast-cycle 免疫规则, ALL_DDL 幂等建表, 无列变更)。
+pub const SCHEMA_VERSION: u32 = 13;
 
 /// §1.10: 读旧库 user_version。新库/空 PRAGMA 返 0。
 pub fn user_version(conn: &rusqlite::Connection) -> rusqlite::Result<u32> {

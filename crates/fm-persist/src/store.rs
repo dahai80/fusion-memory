@@ -940,6 +940,217 @@ impl Persist {
         Ok(out)
     }
 
+    // #88 fast-cycle immunization — producer-fed error-pattern rules in a
+    // dedicated local table (op_ledger precedent: re-derivable state, dedup
+    // idempotent, followers re-put instead of wop replay).
+
+    fn row_to_immunization(r: &rusqlite::Row) -> rusqlite::Result<fm_core::ImmunizationRule> {
+        Ok(fm_core::ImmunizationRule {
+            id: r.get("rule_id")?,
+            pattern_hash: r.get("pattern_hash")?,
+            error_pattern: r.get("error_pattern")?,
+            correct_resolution: r.get("correct_resolution")?,
+            source_producer: r.get("source_producer")?,
+            confidence: r.get("confidence")?,
+            hit_count: r.get::<_, i64>("hit_count")? as u64,
+            violation_count: r.get::<_, i64>("violation_count")? as u64,
+            status: r.get("status")?,
+            created_at: r.get::<_, i64>("created_at")? as u64,
+        })
+    }
+
+    /// Upsert one rule, dedup by (tenant, pattern_hash). Existing row:
+    /// hit_count increments, resolution/producer/confidence refresh, a
+    /// demoted row revives on fresh evidence (created_at preserved).
+    pub fn immunization_upsert(
+        &self,
+        rule: &fm_core::ImmunizationRule,
+        tenant: &str,
+        now: u64,
+    ) -> PersistResult<(fm_core::ImmunizationRule, bool)> {
+        let rule_id = rule.id.as_str();
+        let pattern_hash = rule.pattern_hash.as_str();
+        let error_pattern = rule.error_pattern.as_str();
+        let correct_resolution = rule.correct_resolution.as_str();
+        let source_producer = rule.source_producer.as_str();
+        let confidence = rule.confidence;
+        let conn = self.conn()?;
+        let existing: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM immunization_rule WHERE tenant=?1 AND pattern_hash=?2",
+            params![tenant, pattern_hash],
+            |r| r.get(0),
+        )?;
+        let created = existing == 0;
+        if created {
+            conn.execute(
+                "INSERT INTO immunization_rule \
+                 (rule_id, tenant, pattern_hash, error_pattern, correct_resolution, \
+                  source_producer, confidence, hit_count, violation_count, status, \
+                  created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, 0, 'active', ?8, ?8)",
+                params![
+                    rule_id,
+                    tenant,
+                    pattern_hash,
+                    error_pattern,
+                    correct_resolution,
+                    source_producer,
+                    confidence,
+                    now as i64
+                ],
+            )?;
+        } else {
+            // Dedup: hit_count increments, resolution/producer/confidence
+            // refresh, a demoted row revives on fresh evidence (created_at
+            // and violation history preserved).
+            conn.execute(
+                "UPDATE immunization_rule SET rule_id=?1, error_pattern=?4, \
+                 correct_resolution=?5, source_producer=?6, confidence=?7, \
+                 hit_count=hit_count+1, status='active', updated_at=?8 \
+                 WHERE tenant=?2 AND pattern_hash=?3",
+                params![
+                    rule_id,
+                    tenant,
+                    pattern_hash,
+                    error_pattern,
+                    correct_resolution,
+                    source_producer,
+                    confidence,
+                    now as i64
+                ],
+            )?;
+        }
+        let item = conn.query_row(
+            "SELECT * FROM immunization_rule WHERE tenant=?1 AND pattern_hash=?2",
+            params![tenant, pattern_hash],
+            Self::row_to_immunization,
+        )?;
+        Ok((item, created))
+    }
+
+    /// Lazy demotion: TTL expiry + repeated non-validation (violation
+    /// threshold), policy-owned by the engine. Returns demoted row count.
+    pub fn immunization_demote_expired(
+        &self,
+        tenant: &str,
+        now: u64,
+        ttl_ms: u64,
+        max_violations: u64,
+    ) -> PersistResult<u64> {
+        let conn = self.conn()?;
+        let n = conn.execute(
+            "UPDATE immunization_rule SET status='demoted', updated_at=?1 \
+             WHERE tenant=?2 AND status='active' AND \
+             (created_at + ?3 < ?1 OR violation_count >= ?4)",
+            params![now as i64, tenant, ttl_ms as i64, max_violations as i64],
+        )?;
+        Ok(n as u64)
+    }
+
+    /// Query active rules (optionally demoted too), ranked hit_count DESC
+    /// then recency DESC, bounded. `pattern_hash` exact match first when
+    /// given; `tokens` (already split by the engine) OR-match on the pattern.
+    pub fn immunization_list(
+        &self,
+        tenant: &str,
+        pattern_hash: Option<&str>,
+        tokens: &[String],
+        include_demoted: bool,
+        limit: u32,
+    ) -> PersistResult<Vec<fm_core::ImmunizationRule>> {
+        let conn = self.conn()?;
+        let mut sql = String::from("SELECT * FROM immunization_rule WHERE tenant=?1");
+        let mut params_vec: Vec<Box<dyn rusqlite::types::ToSql>> =
+            vec![Box::new(tenant.to_string())];
+        if !include_demoted {
+            sql.push_str(" AND status='active'");
+        }
+        if pattern_hash.is_some() || !tokens.is_empty() {
+            sql.push_str(" AND (");
+            let mut clauses: Vec<String> = Vec::new();
+            if let Some(h) = pattern_hash {
+                clauses.push(format!("pattern_hash=?{}", params_vec.len() + 1));
+                params_vec.push(Box::new(h.to_string()));
+            }
+            for t in tokens {
+                clauses.push(format!("error_pattern LIKE ?{}", params_vec.len() + 1));
+                params_vec.push(Box::new(format!("%{t}%")));
+            }
+            sql.push_str(&clauses.join(" OR "));
+            sql.push(')');
+        }
+        sql.push_str(" ORDER BY hit_count DESC, created_at DESC LIMIT ?");
+        params_vec.push(Box::new(limit as i64));
+        let params_ref: Vec<&dyn rusqlite::types::ToSql> =
+            params_vec.iter().map(|p| p.as_ref()).collect();
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_ref.as_slice(), Self::row_to_immunization)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Bump the violation counter (a run hit the same failure after the
+    /// rule was retrieved). None when no rule carries the pattern.
+    pub fn immunization_bump_violation(
+        &self,
+        tenant: &str,
+        pattern_hash: &str,
+        now: u64,
+    ) -> PersistResult<Option<fm_core::ImmunizationRule>> {
+        let conn = self.conn()?;
+        let n = conn.execute(
+            "UPDATE immunization_rule SET violation_count=violation_count+1, \
+             updated_at=?1, last_violation_at=?1 WHERE tenant=?2 AND pattern_hash=?3",
+            params![now as i64, tenant, pattern_hash],
+        )?;
+        if n == 0 {
+            return Ok(None);
+        }
+        conn.query_row(
+            "SELECT * FROM immunization_rule WHERE tenant=?1 AND pattern_hash=?2",
+            params![tenant, pattern_hash],
+            Self::row_to_immunization,
+        )
+        .map(Some)
+        .map_err(Into::into)
+    }
+
+    /// Explicit demotion (idempotent). None when the pattern is unknown.
+    pub fn immunization_demote(
+        &self,
+        tenant: &str,
+        pattern_hash: &str,
+        now: u64,
+    ) -> PersistResult<Option<fm_core::ImmunizationRule>> {
+        let conn = self.conn()?;
+        let n = conn.execute(
+            "UPDATE immunization_rule SET status='demoted', updated_at=?1 \
+             WHERE tenant=?2 AND pattern_hash=?3 AND status='active'",
+            params![now as i64, tenant, pattern_hash],
+        )?;
+        if n == 0 {
+            // Already demoted (idempotent) or unknown pattern — distinguish.
+            let exists: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM immunization_rule WHERE tenant=?1 AND pattern_hash=?2",
+                params![tenant, pattern_hash],
+                |r| r.get(0),
+            )?;
+            if exists == 0 {
+                return Ok(None);
+            }
+        }
+        conn.query_row(
+            "SELECT * FROM immunization_rule WHERE tenant=?1 AND pattern_hash=?2",
+            params![tenant, pattern_hash],
+            Self::row_to_immunization,
+        )
+        .map(Some)
+        .map_err(Into::into)
+    }
+
     /// 按 session_id 批量软删 (issue #2 delete_scope)。返被 tombstone 行数。
     /// scope 在 engine 层即 session_id (MemoryItem.session_id 字段), 故此处按 session_id 过滤。
     /// 不删向量 (向量由 reconcile/compact 回收), 仅 tombstone 元数据, 与单条 delete_memory 一致语义。

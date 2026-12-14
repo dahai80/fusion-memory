@@ -18,7 +18,7 @@ source_of_truth:
 
 > **[English](README.md)** | 中文
 
-> **当前版本：v1.16.3** — advisor 结果回写契约（issue #86，fusion-gateway#820-#823 伴生）：本地模型反复失败、经云端 advisor 升级解开后，解法通过既有 surface 记忆——不新增 RPC（episode 级经 `commit` 写 metadata-only 内容，跨 episode 经 `distill_lessons`/`promote_guideline` 聚合，结果验证 = 回归税门 `evaluate_guideline`，升级前召回经 `list_guidelines` + `retrieve`）。此前 v1.16.2
+> **当前版本：v1.17.0** — fast-cycle 免疫规则回写 API（issue #88，fusion-gateway 路由遥测审计）：生产方（gateway advisor 升级 / cowork 归因 / autotest 失败 / agent-studio 评审拒绝）经 `immunization.put` 喂入错误模式规则；会话组装经 `immunization.query` 消费匹配规则作为系统级约束（按模式哈希去重，hit_count + 新近度排序）；`immunization.violation` 违例反馈达策略阈值即自动降级；TTL 降级与遗忘曲线对齐；显式 `immunization.demote` 幂等。此前 v1.16.3 advisor 结果回写契约（issue #86，fusion-gateway#820-#823 伴生）：走既有 surface 不新增 RPC。此前 v1.16.3 docs-only（CLAUDE.md 状态刷新 + README Quick Start）。此前 v1.16.2 共享 schema 协调裁定（issue #84，选 (c) 各自保留后续桥接）。此前 v1.16.1 生态协调（issue #82：外部工具活动流指定上游 = fusion-code L2 event manifest）。
 
 Fusion 生态（"一核九端"）系统级长/短期记忆与认知图谱中枢。解决 Agent 跨 session 状态断层、重复提问、context window 爆炸，目标：越用越懂用户。
 
@@ -621,3 +621,14 @@ fusion-memory **不维护**平行的工具活动事件 schema。工具活动经 
 - **结果验证**：`evaluate_guideline {memory_id, success_with, success_without, regressions}` 即验证标志——净收益 `(with − without) − regressions > 0` 才转 `live`；被拒修复不再注入。
 - **召回（升级前）**：`list_guidelines {status: "live"}` 取聚合后的按模式指南，`retrieve {text: <错误签名>}` 取 episode 级命中——比第二次 advisor 往返便宜。
 - **衰减**：条目就是普通 memory——既有遗忘曲线策略原样生效（无需新配置）。
+
+## Fast-cycle 免疫规则回写（错误模式 → 硬约束）
+
+运营失败当天即成为 memory 常驻约束的专用回写 API，无需重训（issue #88，来自 fusion-gateway 路由遥测审计；补足慢速飞轮 traces→SFT 之外的快速环）。生产方只做 HTTP/UDS 客户端：fusion-gateway #821 advisor 升级、fusion-cowork #751 归因记录、fusion-autotest 捕获失败、fusion-agent-studio 评审拒绝。边界：生产方拥有信号采集与置信度数字——memory 拥有规则存储、去重、降级策略与查询面；零模型调用（Rule 5）。
+
+- **写入** — `immunization.put {error_pattern, correct_resolution, source_producer, confidence?}`：在专用表存/刷新一条规则，按 (tenant, pattern_hash) 去重（pattern 的 FNV-1a）。重复喂入 `hit_count`+1 并刷新 resolution/producer/confidence；降级规则在新证据下复活（created_at 与违例历史保留）。返回 `{rule, created}`。
+- **消费** — `immunization.query {error_signature?, limit 1..=200, include_demoted?}`：先精确 pattern_hash 匹配，再按空白分词 LIKE 兜底；按 `hit_count DESC` + 新近度排序，有界。会话/上下文组装把头部规则注入为系统级约束，下一次运行即对同一个坑免疫。
+- **反馈** — `immunization.violation {error_pattern}`：规则被召回后运行仍踩同一坑——`violation_count`+1；达到 `FUSION_MEMORY_IMMUNIZATION_MAX_VIOLATIONS`（默认 3）自动降级。违例计数保留可审计，喂飞轮 trace taint / 重训候选。
+- **生命周期** — 每次 put/query 惰性 TTL 降级：超过 `FUSION_MEMORY_IMMUNIZATION_TTL_MS`（默认 30 天）或越过违例阈值的行离开 active 面（与遗忘曲线对齐）。`immunization.demote {error_pattern}` 显式降级（幂等）。降级行经 `include_demoted: true` 仍可查。
+- **租户**：规则按租户隔离；同模式在两个租户是两条规则。`immunization/*` 审计事件。
+- **存储**：专用本地表 `immunization_rule`（schema v13，`op_ledger` 先例——可再生态、去重幂等，集群 follower 重新 put 而非 wop replay）。

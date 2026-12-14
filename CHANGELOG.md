@@ -21,6 +21,20 @@ Internal path-dep private ecosystem (not on crates.io); versions tag + GitHub re
 
 ## [Unreleased]
 
+## [1.17.0] — 2026-12-14
+
+MINOR release — fast-cycle immunization write-back API (issue #88, from the fusion-gateway routing-telemetry audit, dual-speed learning loop). Operational failures become memory-resident constraints the same day, without retraining; the slow cycle (traces → ft flywheel → SFT/GRPO) already exists across fusion-trainer/agent-studio/cowork.
+
+- **New RPC pair + feedback/lifecycle methods** (UDS JSON-RPC + HTTP `:11435`, tenant-scoped, additive — producers stay HTTP/UDS clients):
+  - `immunization.put {error_pattern, correct_resolution, source_producer, confidence?}` → `{rule, created}` — dedicated rule store, dedup by (tenant, pattern_hash) (FNV-1a of the trimmed pattern); re-put increments `hit_count` and refreshes resolution/producer/confidence; a demoted row revives on fresh evidence with created_at + violation history preserved.
+  - `immunization.query {error_signature?, limit 1..=200, include_demoted?}` — exact pattern-hash match first, whitespace-token LIKE fallback; ranked `hit_count DESC` + recency DESC; bounded; consumed by session/context assembly as system-level constraints.
+  - `immunization.violation {error_pattern}` — the run hit the same failure after retrieval: `violation_count` bump, auto-demote at `FUSION_MEMORY_IMMUNIZATION_MAX_VIOLATIONS` (default 3); counts stay auditable for flywheel trace taint / retraining candidates.
+  - `immunization.demote {error_pattern}` — explicit idempotent demotion; lazy TTL sweep on every put/query expires rows older than `FUSION_MEMORY_IMMUNIZATION_TTL_MS` (default 30 days) — forgetting-curve aligned.
+- **Storage**: dedicated local table `immunization_rule` (schema v13, `CREATE IF NOT EXISTS`, no ALTER; `op_ledger` precedent — re-derivable state, dedup idempotent, cluster followers re-put instead of wop replay). Audited `immunization/*`.
+- **Boundary ruling (#88)**: producers own signal capture and confidence numbers — memory owns rule storage, dedup, demotion policy and the query surface; zero model calls (Rule 5). Composes with the v1.16.3 advisor-outcome contract (#86): episode detail still flows through `commit`/`distill_lessons`; the immunization table is the fast deterministic constraint surface.
+- **Producers**: fusion-gateway #821 advisor escalations, fusion-cowork #751 attribution records, fusion-autotest captured failures, fusion-agent-studio review rejections.
+- **Acceptance**: e2e `crates/fm-engine/tests/immunization.rs` (2 cases) — full cycle (put → dedup → signature query exact + token fallback → violation threshold auto-demote → revive on fresh evidence → idempotent explicit demote) and ranking/tenant-isolation/fail-closed/TTL sweep. 630 offline tests / 44 suites green (was 628/43).
+
 ## [1.16.3] — 2026-12-14
 
 PATCH release — advisor outcome writeback contract for the fusion-gateway advisor escalation loop (issue #86, companion to fusion-gateway#820-#823). Zero code/API/schema change: the contract runs entirely on the existing surface; crate versions bumped for release bookkeeping.
