@@ -3170,6 +3170,24 @@ mod tests {
         assert_eq!(got2.valid_until, None);
     }
 
+    // issue #92: recorded_at round-trip — 双时态第二轴持久化 + NULL → None (向后兼容)。
+    #[test]
+    fn recorded_at_roundtrip_and_null_default() {
+        let p = Persist::open_in_memory().unwrap();
+        let mut a = item_with_content("r1", "fact learned later than it happened");
+        a.created_timestamp = 1_000;
+        a.recorded_at = Some(5_000);
+        p.put_memory(&a).unwrap();
+        let got = p.get_memory("r1").unwrap().unwrap();
+        assert_eq!(got.created_timestamp, 1_000);
+        assert_eq!(got.recorded_at, Some(5_000));
+
+        p.put_memory(&item_with_content("r2", "no recorded_at set"))
+            .unwrap();
+        let got2 = p.get_memory("r2").unwrap().unwrap();
+        assert_eq!(got2.recorded_at, None, "NULL recorded_at → None");
+    }
+
     fn ns_item(id: &str, vec: u64, ns: &str, key: &str) -> MemoryItem {
         let mut m = sample_item(id, &format!("ix-{id}"), 0);
         m.vector_ref = vec.to_string();
