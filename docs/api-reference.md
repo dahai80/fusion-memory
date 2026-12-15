@@ -57,6 +57,10 @@ source_of_truth:
 | `POST /v1/memory/promote_guideline` | — | v1.14.0 #72 教训合并：`{failure_mode, content?}` → 该模式教训合并为一条 guideline（trial 态，merge_count=教训数）；幂等再晋升吸收新教训；被拒准则拒绝再晋升 |
 | `POST /v1/memory/evaluate_guideline` | — | v1.14.0 #72 回归税门禁（强制）：`{memory_id, success_with, success_without, regressions}` → 净收益 `(with−without)−regressions > 0` 才上线（live），否则 rejected；审计 `guideline/evaluate` |
 | `POST /v1/memory/list_guidelines` | — | v1.14.0 #72 注入面：`{status?, limit 1..=200}` → guideline 列表；注入用 `status="live"`，trial/rejected 不出 |
+| `POST /v1/memory/immunization_put` | — | v1.17.1 #90 免疫规则写入：`{error_pattern, correct_resolution, source_producer, confidence?}` → `{rule, created}`；与 UDS `immunization.put` 同分发 |
+| `POST /v1/memory/immunization_query` | — | v1.17.1 #90 规则查询：`{error_signature?, limit 1..=200, include_demoted?}`；与 UDS `immunization.query` 同分发 |
+| `POST /v1/memory/immunization_violation` | — | v1.17.1 #90 违例反馈：`{error_pattern}`，达阈值自动降级；与 UDS `immunization.violation` 同分发 |
+| `POST /v1/memory/immunization_demote` | — | v1.17.1 #90 显式幂等降级：`{error_pattern}`；与 UDS `immunization.demote` 同分发 |
 | `POST /v1/memory/record_op_cost` | — | v1.13.0 #68 B4 净值台账：`{op, class, memory_id?, benefit?, tax, at?}`（tax 为调用方实测 — memory 永不估算成本）→ `LedgerStatus`（class/ops/net/shutdown/just_shutdown）；样本足够且窗口均净值破下限时该 class 关停 |
 | `POST /v1/memory/net_value` | — | v1.13.0 #68 B4 净值报告：无参数 → `[{class, ops, benefit, tax, net, shutdown}]`（按策略窗口聚合，租户作用域） |
 | `POST /v1/memory/net_value_reenable` | ✔ | v1.13.0 #68 B4 运维重新启用：`{class, confirm=true}` → `{class, was_shutdown}`；审计 `netvalue/reenable` |
