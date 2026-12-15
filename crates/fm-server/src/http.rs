@@ -108,6 +108,20 @@ pub fn app(state: HttpState) -> axum::Router {
             post(evaluate_guideline_route),
         )
         .route("/v1/memory/list_guidelines", post(list_guidelines_route))
+        // #90: immunization HTTP twin routes (UDS and HTTP share dispatch semantics).
+        .route("/v1/memory/immunization_put", post(immunization_put_route))
+        .route(
+            "/v1/memory/immunization_query",
+            post(immunization_query_route),
+        )
+        .route(
+            "/v1/memory/immunization_violation",
+            post(immunization_violation_route),
+        )
+        .route(
+            "/v1/memory/immunization_demote",
+            post(immunization_demote_route),
+        )
         // #33: web UI static assets (web/dist embedded at compile time, no runtime file dependency). Public shell; data goes through Bearer.
         .route("/app", get(web_index))
         .route("/app/*path", get(web_asset))
@@ -324,6 +338,23 @@ async fn evaluate_guideline_route(st: State<HttpState>, h: HeaderMap, j: Json<Va
     handle_rpc(st, h, j).await
 }
 async fn list_guidelines_route(st: State<HttpState>, h: HeaderMap, j: Json<Value>) -> Response {
+    handle_rpc(st, h, j).await
+}
+// #90: immunization HTTP twins. HTTP-only producers use the same dispatch as UDS.
+async fn immunization_put_route(st: State<HttpState>, h: HeaderMap, j: Json<Value>) -> Response {
+    handle_rpc(st, h, j).await
+}
+async fn immunization_query_route(st: State<HttpState>, h: HeaderMap, j: Json<Value>) -> Response {
+    handle_rpc(st, h, j).await
+}
+async fn immunization_violation_route(
+    st: State<HttpState>,
+    h: HeaderMap,
+    j: Json<Value>,
+) -> Response {
+    handle_rpc(st, h, j).await
+}
+async fn immunization_demote_route(st: State<HttpState>, h: HeaderMap, j: Json<Value>) -> Response {
     handle_rpc(st, h, j).await
 }
 async fn audit_log_route(st: State<HttpState>, h: HeaderMap, j: Json<Value>) -> Response {

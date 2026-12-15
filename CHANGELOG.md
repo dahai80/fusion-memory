@@ -21,6 +21,13 @@ Internal path-dep private ecosystem (not on crates.io); versions tag + GitHub re
 
 ## [Unreleased]
 
+## [1.17.1] — 2026-12-15
+
+PATCH release — immunization HTTP twin routes (issue #90). v1.17.0 shipped the four immunization JSON-RPC methods but omitted their HTTP routes, so HTTP-only producers received 405 while UDS worked.
+
+- **Fixed**: add `POST /v1/memory/immunization_put`, `immunization_query`, `immunization_violation`, and `immunization_demote` using the existing `handle_rpc` dispatch; auth, tenant, ACL, errors and result shapes are identical to UDS. No JSON-RPC or schema change.
+- **Acceptance**: `crates/fm-server/tests/immunization_http.rs` (2 cases) runs a real UDS listener plus the HTTP app, asserts query parity, exercises all four routes and Bearer auth; isolated-engine tests compare all result shapes (normalizing `created_at`). 632 offline tests / 45 suites green (was 630/44).
+
 ## [1.17.0] — 2026-12-14
 
 MINOR release — fast-cycle immunization write-back API (issue #88, from the fusion-gateway routing-telemetry audit, dual-speed learning loop). Operational failures become memory-resident constraints the same day, without retraining; the slow cycle (traces → ft flywheel → SFT/GRPO) already exists across fusion-trainer/agent-studio/cowork.
