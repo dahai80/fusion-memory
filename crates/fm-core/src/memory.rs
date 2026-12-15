@@ -227,6 +227,11 @@ pub struct MemoryItem {
     /// 过期记忆降权不删除 — tombstone 仍只给显式删除。
     #[serde(default)]
     pub valid_until: Option<u64>,
+    /// issue #92 双时态: 记录时间 (epoch ms) — 系统何时学到该事实。
+    /// 与 created_timestamp 区分: 导入场景 created_timestamp 可能早于实际写入时间。
+    /// None = 使用 created_timestamp (向后兼容)。
+    #[serde(default)]
+    pub recorded_at: Option<u64>,
     /// M6 #45 信任链: 巩固产物置信度 (TRUSTMEM 传闻→置信度)。
     /// None = 非巩固产物 (commit 直写)。0..1。
     #[serde(default)]
@@ -304,6 +309,7 @@ impl MemoryItem {
             entities_pending: true,
             valid_from: None,
             valid_until: None,
+            recorded_at: None,
             confidence: None,
             sources: Vec::new(),
             owner: None,
@@ -348,6 +354,12 @@ impl MemoryItem {
     pub fn with_validity(mut self, valid_from: Option<u64>, valid_until: Option<u64>) -> Self {
         self.valid_from = valid_from;
         self.valid_until = valid_until;
+        self
+    }
+
+    /// issue #92: 挂记录时间 (双时态第二轴)。
+    pub fn with_recorded_at(mut self, recorded_at: Option<u64>) -> Self {
+        self.recorded_at = recorded_at;
         self
     }
 }
@@ -395,5 +407,54 @@ mod tests {
         assert!(!m.tombstone);
         assert!(m.entities.is_empty());
         assert!((m.weight - 0.8).abs() < 1e-9);
+    }
+
+    #[test]
+    fn recorded_at_defaults_to_none() {
+        let m = MemoryItem::new_turn_skeleton(
+            "id".into(),
+            "ix".into(),
+            0,
+            "s".into(),
+            String::new(),
+            MemoryType::Semantic,
+            "hi".into(),
+            1000,
+        );
+        assert_eq!(m.recorded_at, None);
+    }
+
+    #[test]
+    fn with_recorded_at_builder() {
+        let m = MemoryItem::new_turn_skeleton(
+            "id".into(),
+            "ix".into(),
+            0,
+            "s".into(),
+            String::new(),
+            MemoryType::Semantic,
+            "hi".into(),
+            1000,
+        )
+        .with_recorded_at(Some(1700000000000));
+        assert_eq!(m.recorded_at, Some(1700000000000));
+    }
+
+    #[test]
+    fn recorded_at_roundtrip_serde() {
+        let m = MemoryItem::new_turn_skeleton(
+            "id".into(),
+            "ix".into(),
+            0,
+            "s".into(),
+            String::new(),
+            MemoryType::Semantic,
+            "hi".into(),
+            1000,
+        )
+        .with_recorded_at(Some(1700000000000));
+        let json = serde_json::to_string(&m).unwrap();
+        let m2: MemoryItem = serde_json::from_str(&json).unwrap();
+        assert_eq!(m2.recorded_at, Some(1700000000000));
     }
 }

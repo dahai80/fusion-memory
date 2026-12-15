@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS memory_item (\
   stale_sources_json TEXT NOT NULL DEFAULT '[]',\
   guideline_status TEXT,\
   failure_mode TEXT,\
-  merge_count INTEGER NOT NULL DEFAULT 0\
+  merge_count INTEGER NOT NULL DEFAULT 0,\
+  recorded_at INTEGER\
 )";
 
 pub const MEMORY_ITEM_DDL_INSERT: &str = "\
@@ -43,8 +44,8 @@ INSERT OR REPLACE INTO memory_item(\
   access_count,last_accessed_timestamp,created_timestamp,provenance,tombstone,entities_pending,entities_json,\
   namespace,namespace_key,valid_from,valid_until,confidence,sources_json,owner,\
   scope,authority,persistence,admission_json,stale_sources_json,\
-  guideline_status,failure_mode,merge_count\
-) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32)";
+  guideline_status,failure_mode,merge_count,recorded_at\
+) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33)";
 
 pub const MEMORY_ITEM_DDL_SELECT_BY_ID: &str = "SELECT * FROM memory_item WHERE id=?1";
 
@@ -294,7 +295,8 @@ pub const ALL_PRAGMAS: &[&str] = &[PRAGMA_BUSY, PRAGMA_SYNC, PRAGMA_FK];
 // v12: #72 加 guideline_status/failure_mode/merge_count 列 (lesson/guideline pipeline
 //      + 回归税门禁; guideline_status NULL = 非 guideline 行)。
 // v13: #88 加 immunization_rule 表 (fast-cycle 免疫规则, ALL_DDL 幂等建表, 无列变更)。
-pub const SCHEMA_VERSION: u32 = 13;
+// v14: #92 加 recorded_at 列 (双时态第二轴 — 系统何时学到该事实; NULL = 用 created_timestamp)。
+pub const SCHEMA_VERSION: u32 = 14;
 
 /// §1.10: 读旧库 user_version。新库/空 PRAGMA 返 0。
 pub fn user_version(conn: &rusqlite::Connection) -> rusqlite::Result<u32> {
@@ -518,6 +520,18 @@ pub fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
                 conn.execute_batch(ddl)?;
                 tracing::info!(col, "migrate: added guideline column to memory_item (v12)");
             }
+        }
+    }
+    // v13 → v14: #92 bi-temporal edges — recorded_at 可空列 (NULL = 用 created_timestamp)。
+    if from < 14 {
+        let has: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('memory_item') WHERE name='recorded_at'",
+            [],
+            |r| r.get(0),
+        )?;
+        if has == 0 {
+            conn.execute_batch("ALTER TABLE memory_item ADD COLUMN recorded_at INTEGER")?;
+            tracing::info!("migrate: added recorded_at column to memory_item (v14)");
         }
     }
     set_user_version(conn, SCHEMA_VERSION)?;

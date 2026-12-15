@@ -299,6 +299,7 @@ pub async fn run_import(engine: &MemoryEngine, source_db: &str) -> Result<Import
             // M3 #44: the studio legacy db has no validity concept; import window-free.
             valid_from: None,
             valid_until: None,
+            recorded_at: None,
             // M6 #45: imported rows are direct commits, not consolidation products.
             confidence: None,
             sources: Vec::new(),

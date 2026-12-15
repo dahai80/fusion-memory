@@ -208,6 +208,7 @@ impl Persist {
                 item.guideline_status,
                 item.failure_mode,
                 item.merge_count as i64,
+                item.recorded_at.map(|v| v as i64),
             ],
         )?;
         for e in &item.entities {
@@ -303,6 +304,7 @@ impl Persist {
                 item.guideline_status,
                 item.failure_mode,
                 item.merge_count as i64,
+                item.recorded_at.map(|v| v as i64),
             ],
         )?;
         for e in &item.entities {
@@ -2029,6 +2031,10 @@ fn row_to_memory(
             .map(|v| v.max(0) as u64),
         valid_until: row
             .get::<_, Option<i64>>("valid_until")?
+            .map(|v| v.max(0) as u64),
+        // issue #92: 记录时间 (可空列 → Option; NULL = 无记录时间, 使用 created_timestamp)。
+        recorded_at: row
+            .get::<_, Option<i64>>("recorded_at")?
             .map(|v| v.max(0) as u64),
         // M6 #45: 巩固产物置信度 + 溯源引用 (坏 JSON 静默降级空, 同 entities_json 语义)。
         confidence: row.get::<_, Option<f64>>("confidence")?.map(|c| c as f32),
