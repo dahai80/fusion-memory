@@ -21,6 +21,15 @@ Internal path-dep private ecosystem (not on crates.io); versions tag + GitHub re
 
 ## [Unreleased]
 
+## [1.17.2] — 2026-12-15
+
+PATCH release — bi-temporal edges (issue #92, PR #93). Adds `MemoryItem.recorded_at: Option<u64>` as the second temporal axis (when the system learned the fact), distinct from `valid_from`/`valid_until` (when the fact is true). Backward compatible: `None` means fall back to `created_timestamp`.
+
+- **Field + builder**: `MemoryItem.recorded_at` (`#[serde(default)]`, `None` default) + `with_recorded_at(Option<u64>)` builder.
+- **Persistence**: schema v14 — `memory_item.recorded_at` nullable INTEGER column, guarded ALTER migration; both INSERT paths write the field, `row_to_memory` reads it back (`NULL → None`).
+- **Backward compat**: existing rows keep `NULL`, existing constructors default `None`, scoring/retrieval unchanged — no behavior change until point-in-time queries are built on top.
+- **Acceptance**: 3 new fm-core unit tests (defaults/builder/serde round-trip) + 1 new fm-persist round-trip test (set + NULL → None); 636 offline tests / 45 suites green (was 632/45).
+
 ## [1.17.1] — 2026-12-15
 
 PATCH release — immunization HTTP twin routes (issue #90). v1.17.0 shipped the four immunization JSON-RPC methods but omitted their HTTP routes, so HTTP-only producers received 405 while UDS worked.
