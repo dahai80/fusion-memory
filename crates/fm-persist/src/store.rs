@@ -385,6 +385,38 @@ impl Persist {
         Ok(row)
     }
 
+    // HARN-001: interaction-level metadata persistence. One row per interaction,
+    // encrypted at rest (same cipher discipline as memory content/entities).
+    pub fn put_interaction_meta(
+        &self,
+        interaction_id: &str,
+        tenant: &str,
+        metadata_json: &str,
+    ) -> PersistResult<()> {
+        let enc = crate::crypto::encrypt_field(self.cipher.as_ref(), metadata_json)?;
+        let conn = self.conn_mut()?;
+        conn.execute(
+            "INSERT OR REPLACE INTO interaction_meta (interaction_id, tenant, metadata) VALUES (?1, ?2, ?3)",
+            params![interaction_id, tenant, enc],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_interaction_meta(&self, interaction_id: &str) -> PersistResult<Option<String>> {
+        let conn = self.conn()?;
+        let row: Option<String> = conn
+            .query_row(
+                "SELECT metadata FROM interaction_meta WHERE interaction_id=?1",
+                params![interaction_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match row {
+            Some(enc) => Ok(Some(crate::crypto::decrypt_field(self.cipher.as_ref(), &enc))),
+            None => Ok(None),
+        }
+    }
+
     pub fn list_by_interaction(&self, interaction_id: &str) -> PersistResult<Vec<MemoryItem>> {
         let conn = self.conn()?;
         let mut stmt = conn.prepare(
@@ -2329,6 +2361,25 @@ mod tests {
         assert_eq!(p.get_memory("b").unwrap().unwrap().access_count, 2);
         // 空切片不报错。
         assert!(p.touch_access_batch(&[], 7000).is_ok());
+    }
+
+    // HARN-001: interaction-level metadata (quarantined/origin/scan_rules) must
+    // roundtrip so retrieval can recover quarantine flags written at commit.
+    #[test]
+    fn interaction_meta_roundtrip_and_upsert() {
+        let p = Persist::open_in_memory().unwrap();
+        assert_eq!(p.get_interaction_meta("ix-1").unwrap(), None);
+        p.put_interaction_meta("ix-1", "t1", r#"{"quarantined":true}"#)
+            .unwrap();
+        let got = p.get_interaction_meta("ix-1").unwrap().unwrap();
+        let v: serde_json::Value = serde_json::from_str(&got).unwrap();
+        assert_eq!(v["quarantined"], serde_json::json!(true));
+        p.put_interaction_meta("ix-1", "t1", r#"{"quarantined":false}"#)
+            .unwrap();
+        let got2 = p.get_interaction_meta("ix-1").unwrap().unwrap();
+        let v2: serde_json::Value = serde_json::from_str(&got2).unwrap();
+        assert_eq!(v2["quarantined"], serde_json::json!(false));
+        assert_eq!(p.get_interaction_meta("ix-2").unwrap(), None);
     }
 
     #[test]

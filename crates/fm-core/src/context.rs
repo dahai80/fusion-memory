@@ -78,6 +78,12 @@ pub struct ContextBlock {
     /// 检索边界 (fm-server) 按调用方过滤; serde default 保旧 JSON 兼容。
     #[serde(default)]
     pub owner: Option<String>,
+    /// HARN-001: versioned interaction-level metadata projection (quarantined/
+    /// origin/scan_rules written by the harness at commit). None = row committed
+    /// before this projection, or peer without the field. serde default keeps
+    /// old JSON compatible in both directions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<serde_json::Value>,
 }
 
 #[cfg(test)]

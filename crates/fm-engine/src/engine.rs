@@ -1614,6 +1614,30 @@ impl MemoryEngine {
                 "commit: safety metadata resolved"
             );
         }
+        // HARN-001: persist interaction-level metadata (quarantined/origin/
+        // scan_rules/validity etc.) so retrieval can project it back out. Empty
+        // objects write no row (legacy rows and fresh no-metadata commits are
+        // indistinguishable). Best-effort: a metadata write failure must not
+        // fail the commit — the turns carry the content.
+        let has_metadata = interaction
+            .metadata
+            .as_object()
+            .map(|m| !m.is_empty())
+            .unwrap_or(false);
+        if has_metadata {
+            let meta_json = serde_json::to_string(&interaction.metadata)
+                .unwrap_or_else(|_| "{}".to_string());
+            if let Err(e) = self
+                .persist
+                .put_interaction_meta(&interaction.id, &interaction.tenant, &meta_json)
+            {
+                warn!(
+                    interaction_id = %interaction.id,
+                    error = %e,
+                    "commit: interaction_meta write failed, non-fatal"
+                );
+            }
+        }
         // #79: supersedes-carrying commits get a scoped admission-gate exemption.
         // A corrective replacement is semantically close to the stale fact it
         // replaces — near-duplicate similarity against the superseded rows is the
@@ -2439,6 +2463,23 @@ impl fm_core::FusionMemoryEngine for MemoryEngine {
                 .map(|m| m.created_timestamp)
                 .max()
                 .unwrap_or(0);
+            // HARN-001: project interaction-level metadata onto the block so
+            // downstream consumers (harness recall) can see quarantine/origin
+            // flags. Absent row = None (legacy rows, no-metadata commits).
+            let block_metadata = match self.persist.get_interaction_meta(ix_id) {
+                Ok(Some(raw)) => match serde_json::from_str::<serde_json::Value>(&raw) {
+                    Ok(v) => Some(v),
+                    Err(e) => {
+                        debug!(interaction_id = %ix_id, error = %e, "retrieve: interaction_meta parse failed, drop field");
+                        None
+                    }
+                },
+                Ok(None) => None,
+                Err(e) => {
+                    debug!(interaction_id = %ix_id, error = %e, "retrieve: interaction_meta read failed, drop field");
+                    None
+                }
+            };
             blocks.push((
                 ContextBlock {
                     interaction_id: ix_id.clone(),
@@ -2449,6 +2490,7 @@ impl fm_core::FusionMemoryEngine for MemoryEngine {
                     source_entities,
                     // M5 #46: block 级 owner (块内首条), 供 fm-server 检索边界过滤。
                     owner: sorted.first().and_then(|m| m.owner.clone()),
+                    metadata: block_metadata,
                 },
                 score,
                 block_created,
@@ -3625,6 +3667,43 @@ mod tests {
         assert_eq!(ctx.blocks.len(), 1);
         assert_eq!(ctx.blocks[0].interaction_id, "ix-2");
         assert_eq!(ctx.blocks[0].turns.len(), 2);
+    }
+
+    // HARN-001: interaction-level metadata (quarantined/origin/scan_rules written
+    // by the harness) must survive storage and ride back out on retrieval blocks.
+    #[tokio::test]
+    async fn retrieve_carries_interaction_metadata() {
+        let eng = tmp_engine(16);
+        let mut ix = sample_interaction("ix-meta", 2);
+        ix.metadata = serde_json::json!({"quarantined": true, "origin": "compaction"});
+        eng.commit_episodic_memory("sess-1", &ix).await.unwrap();
+        let q = RetrieveQuery::new("user says 0", 10, 4096);
+        let ctx = eng.retrieve_context(&q).await.unwrap();
+        assert_eq!(ctx.blocks.len(), 1);
+        let meta = ctx.blocks[0]
+            .metadata
+            .as_ref()
+            .expect("retrieved block must carry interaction metadata");
+        assert_eq!(meta["quarantined"], serde_json::json!(true));
+        assert_eq!(meta["origin"], serde_json::json!("compaction"));
+    }
+
+    // HARN-001 back-compat: commits without metadata (legacy rows, no
+    // interaction_meta row) retrieve with metadata None — old DBs keep working.
+    #[tokio::test]
+    async fn retrieve_metadata_none_for_legacy_rows() {
+        let eng = tmp_engine(16);
+        let ix = sample_interaction("ix-legacy", 1);
+        eng.commit_episodic_memory("sess-1", &ix).await.unwrap();
+        assert_eq!(
+            eng.persist().get_interaction_meta("ix-legacy").unwrap(),
+            None,
+            "empty metadata must not write an interaction_meta row"
+        );
+        let q = RetrieveQuery::new("user says 0", 10, 4096);
+        let ctx = eng.retrieve_context(&q).await.unwrap();
+        assert_eq!(ctx.blocks.len(), 1);
+        assert!(ctx.blocks[0].metadata.is_none());
     }
 
     // #21: 作用域检索 — project 叠 user, local 仅本机, 空 = 旧行为全量; 未知值 fail-closed。
