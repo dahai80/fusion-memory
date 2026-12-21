@@ -148,13 +148,21 @@ class HarnessMemorySource(_HttpBase):
             logger.warning("harness source unavailable, degrade to empty: %s", exc)
             return []
         blocks = (result or {}).get("blocks") or []
-        items = [
-            {
-                "payload": b.get("turns_text") or "",
-                "interaction_id": b.get("interaction_id"),
-                "score": b.get("score"),
-            }
-            for b in blocks
-        ]
+        items = []
+        for b in blocks:
+            # HARN-001: project interaction-level metadata plus a stable item key
+            # so MemoryBridge.recall's already-recalled check
+            # (metadata.quarantined / item key) works end to end. Old servers
+            # without block metadata fall back to interaction_id as the key.
+            meta = b.get("metadata")
+            items.append(
+                {
+                    "payload": b.get("turns_text") or "",
+                    "interaction_id": b.get("interaction_id"),
+                    "score": b.get("score"),
+                    "metadata": meta,
+                    "key": (meta or {}).get("key") or b.get("interaction_id"),
+                }
+            )
         logger.info("harness source recalled query_chars=%d items=%d", len(query), len(items))
         return items

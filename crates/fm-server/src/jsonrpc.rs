@@ -2323,6 +2323,7 @@ mod tests {
                     turns_text: txt.into(),
                     score: 0.0,
                     owner: None,
+                    metadata: None,
                     source_entities: vec![],
                 };
                 Ok(FormattedContext {

@@ -131,6 +131,17 @@ CREATE TABLE IF NOT EXISTS audit_log (\
   detail TEXT NOT NULL\
 )";
 
+// HARN-001: interaction-level metadata (quarantined/origin/scan_rules) — one
+// row per interaction, written at commit, read back on retrieval. Encrypted at
+// rest like other free-text fields. CREATE TABLE IF NOT EXISTS = idempotent on
+// legacy DBs (no ALTER, no user_version bump needed).
+pub const INTERACTION_META_DDL: &str = "\
+CREATE TABLE IF NOT EXISTS interaction_meta (\
+  interaction_id TEXT PRIMARY KEY,\
+  tenant TEXT NOT NULL DEFAULT '',\
+  metadata TEXT NOT NULL\
+)";
+
 pub const INDEX_INTERACTION: &str = "\
 CREATE INDEX IF NOT EXISTS idx_memory_interaction ON memory_item(interaction_id)";
 pub const INDEX_SESSION: &str = "\
@@ -258,6 +269,7 @@ pub const ALL_DDL: &[&str] = &[
     RECONCILE_REPORT_DDL,
     WOP_LOG_DDL,
     AUDIT_LOG_DDL,
+    INTERACTION_META_DDL,
     INDEX_INTERACTION,
     INDEX_SESSION,
     INDEX_TIER,
