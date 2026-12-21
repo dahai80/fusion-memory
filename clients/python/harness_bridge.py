@@ -68,6 +68,17 @@ class _HttpBase:
     def close(self) -> None:
         self._client.close()
 
+    def __enter__(self) -> "_HttpBase":
+        # HARN-005 ownership contract: the adapter creates its own httpx.Client
+        # and is the ONLY component allowed to close it. Composition sides
+        # (e.g. fusion-harness MemoryBridge) receive sink/source instances they
+        # did not create and must never close them — scope the adapter in a
+        # with-block instead.
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
 
 class HarnessMemorySink(_HttpBase):
     """MemorySink adapter: store a compaction summary as one Episodic memory.
