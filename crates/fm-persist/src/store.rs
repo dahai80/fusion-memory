@@ -412,7 +412,10 @@ impl Persist {
             )
             .optional()?;
         match row {
-            Some(enc) => Ok(Some(crate::crypto::decrypt_field(self.cipher.as_ref(), &enc))),
+            Some(enc) => Ok(Some(crate::crypto::decrypt_field(
+                self.cipher.as_ref(),
+                &enc,
+            ))),
             None => Ok(None),
         }
     }
