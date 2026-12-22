@@ -1625,11 +1625,11 @@ impl MemoryEngine {
             .map(|m| !m.is_empty())
             .unwrap_or(false);
         if has_metadata {
-            let meta_json = serde_json::to_string(&interaction.metadata)
-                .unwrap_or_else(|_| "{}".to_string());
-            if let Err(e) = self
-                .persist
-                .put_interaction_meta(&interaction.id, &interaction.tenant, &meta_json)
+            let meta_json =
+                serde_json::to_string(&interaction.metadata).unwrap_or_else(|_| "{}".to_string());
+            if let Err(e) =
+                self.persist
+                    .put_interaction_meta(&interaction.id, &interaction.tenant, &meta_json)
             {
                 warn!(
                     interaction_id = %interaction.id,
