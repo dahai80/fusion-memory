@@ -53,6 +53,7 @@ async fn live_build_real_engine_retrieve() {
         tier_filter: None,
         token_budget: 256,
         aggregate: false,
+        as_of: None,
     };
     let ctx = h.retrieve_context(&q).await;
     // 空库检索不 panic + 返回合法上下文即覆盖 (bge-m3 embed 走通)
