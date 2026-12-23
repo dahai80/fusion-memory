@@ -29,6 +29,11 @@ pub struct RetrieveQuery {
     /// #68 B4: 调用方 op class 标签 (净值台账 shutdown 门控)。None = 不参与门控。
     #[serde(default)]
     pub op_class: Option<String>,
+    /// FM-2 (survey 2026-12-23): as-of (point-in-time) instant, epoch ms。
+    /// Some(t): 检索快照语义 — freshness/validity 窗口按 t 评估, 且只返回
+    /// recorded_at (缺省回退 created_timestamp) <= t 的事实。None = 实时行为不变。
+    #[serde(default)]
+    pub as_of: Option<u64>,
 }
 
 impl RetrieveQuery {
@@ -44,6 +49,7 @@ impl RetrieveQuery {
             token_budget,
             aggregate: true,
             op_class: None,
+            as_of: None,
         }
     }
 }

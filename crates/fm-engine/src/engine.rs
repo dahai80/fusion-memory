@@ -2273,6 +2273,11 @@ impl fm_core::FusionMemoryEngine for MemoryEngine {
         // M2 #40: 在飞计数 — dreaming 空闲判定窗口
         let _inflight = InflightGuard::enter(&self.inflight);
         let now = Self::now_ms();
+        // FM-2 (survey 2026-12-23): as-of snapshot clock — scoring (freshness,
+        // validity windows) and the candidate existence filter evaluate at the
+        // caller-supplied instant. touch/audit below stay on the real wall
+        // clock: a point-in-time read is still a read happening now.
+        let as_of_now = query.as_of.unwrap_or(now);
         // #68 B4: op-class gate — reject retrieves of auto-shut-down op classes.
         MemoryEngine::check_op_class_gate(self, query.op_class.as_deref(), &self.tenant)?;
         // L1: 抽 query 实体 → 传 score_candidate 接通 graph_affinity (γ=0.2, PRD §6.4)。
@@ -2379,6 +2384,15 @@ impl fm_core::FusionMemoryEngine for MemoryEngine {
                         continue;
                     }
                 }
+                // FM-2: point-in-time existence — facts recorded after the
+                // as_of instant did not exist yet; validity windows not yet
+                // open at as_of must not surface (validity_of == 0.0).
+                if query.as_of.is_some() {
+                    let eff_recorded = m.recorded_at.unwrap_or(m.created_timestamp);
+                    if eff_recorded > as_of_now || scoring::validity_of(m, as_of_now) == 0.0 {
+                        continue;
+                    }
+                }
                 seen.insert(m.id.clone());
                 let bm25 = bm25_norm.get(&m.id).copied().unwrap_or(0.0);
                 cands.push((m.clone(), *sim as f64, bm25));
@@ -2399,6 +2413,13 @@ impl fm_core::FusionMemoryEngine for MemoryEngine {
                     continue;
                 }
             }
+            // FM-2: same point-in-time existence filter as the KNN arm.
+            if query.as_of.is_some() {
+                let eff_recorded = m.recorded_at.unwrap_or(m.created_timestamp);
+                if eff_recorded > as_of_now || scoring::validity_of(m, as_of_now) == 0.0 {
+                    continue;
+                }
+            }
             let bm25 = bm25_norm.get(&m.id).copied().unwrap_or(0.0);
             cands.push((m.clone(), 0.0, bm25));
         }
@@ -2412,7 +2433,7 @@ impl fm_core::FusionMemoryEngine for MemoryEngine {
                     *bm25,
                     m,
                     &query_entity_ids,
-                    now,
+                    as_of_now,
                 )
                 .map_err(|e| fm_core::MemoryError::Store(e.to_string()))?;
                 let entry = best_score.entry(m.interaction_id.clone()).or_insert(0.0);
@@ -4417,6 +4438,7 @@ mod tests {
             tier_filter: None,
             token_budget: 1024,
             aggregate: false,
+            as_of: None,
         };
         let ctx = eng.retrieve_context(&q).await.unwrap();
         assert_eq!(ctx.blocks.len(), 2, "both blocks retrieved");
@@ -4501,6 +4523,7 @@ mod tests {
             tier_filter: None,
             token_budget: 1024,
             aggregate: false,
+            as_of: None,
         };
         eng.retrieve_context(&q).await.unwrap();
         // consolidate: action=consolidate

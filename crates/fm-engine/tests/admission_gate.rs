@@ -354,6 +354,7 @@ async fn bench_gated_not_below_ungated_with_fewer_items() {
                 op_class: None,
                 session_id: None,
                 tier_filter: None,
+                as_of: None,
                 token_budget: 4096,
                 aggregate: true,
             };
@@ -423,6 +424,7 @@ async fn agent_isolation_grants_publish_adopt() {
         op_class: None,
         session_id: None,
         tier_filter: None,
+        as_of: None,
         token_budget: 8192,
         aggregate: true,
     };
@@ -453,6 +455,7 @@ async fn agent_isolation_grants_publish_adopt() {
         op_class: None,
         session_id: None,
         tier_filter: None,
+        as_of: None,
         token_budget: 8192,
         aggregate: true,
     };
@@ -512,6 +515,7 @@ async fn agent_isolation_grants_publish_adopt() {
         op_class: None,
         session_id: None,
         tier_filter: None,
+        as_of: None,
         token_budget: 8192,
         aggregate: true,
     };
