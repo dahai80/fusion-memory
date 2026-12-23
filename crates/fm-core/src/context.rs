@@ -29,6 +29,11 @@ pub struct RetrieveQuery {
     /// #68 B4: 调用方 op class 标签 (净值台账 shutdown 门控)。None = 不参与门控。
     #[serde(default)]
     pub op_class: Option<String>,
+    /// FM-2 (survey 2026-12-23): as-of (point-in-time) instant, epoch ms。
+    /// Some(t): 检索快照语义 — freshness/validity 窗口按 t 评估, 且只返回
+    /// recorded_at (缺省回退 created_timestamp) <= t 的事实。None = 实时行为不变。
+    #[serde(default)]
+    pub as_of: Option<u64>,
 }
 
 impl RetrieveQuery {
@@ -44,6 +49,7 @@ impl RetrieveQuery {
             token_budget,
             aggregate: true,
             op_class: None,
+            as_of: None,
         }
     }
 }
@@ -84,6 +90,23 @@ pub struct ContextBlock {
     /// old JSON compatible in both directions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<serde_json::Value>,
+    /// FM-4 (survey 2026-12-23): fused signal components of the block's
+    /// best-scoring turn (cosine / bm25 / graph_affinity / freshness /
+    /// validity) — why this block ranked here. None on legacy wire shapes
+    /// (skip_serializing_if), absent only for blocks built outside retrieval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal_breakdown: Option<SignalBreakdown>,
+}
+
+/// Per-retrieval signal components (FM-4). Plain data — lives here so
+/// ContextBlock stays wire-serializable without an fm-engine dependency.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SignalBreakdown {
+    pub cosine: f64,
+    pub bm25: f64,
+    pub graph_affinity: f64,
+    pub freshness: f64,
+    pub validity: f64,
 }
 
 #[cfg(test)]

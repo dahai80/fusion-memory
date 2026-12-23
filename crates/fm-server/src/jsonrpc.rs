@@ -365,6 +365,9 @@ struct RetrieveParams {
     /// #68 B4: caller-declared op class (net-value gate key), omit = ungated.
     #[serde(default)]
     op_class: Option<String>,
+    /// FM-2: point-in-time instant (epoch ms), omit = live read.
+    #[serde(default)]
+    as_of: Option<u64>,
 }
 
 fn default_top_k() -> usize {
@@ -400,6 +403,7 @@ async fn retrieve(
         tier_filter: None,
         token_budget: p.token_budget,
         aggregate: p.aggregate,
+        as_of: p.as_of,
     };
     let mut ctx: FormattedContext = engine
         .retrieve_context(&q)
@@ -1441,6 +1445,9 @@ struct RetrieveContextContractParams {
     /// #68 B4: caller-declared op class (net-value gate key), omit = ungated.
     #[serde(default)]
     op_class: Option<String>,
+    /// FM-2: point-in-time instant (epoch ms), omit = live read.
+    #[serde(default)]
+    as_of: Option<u64>,
 }
 
 /// 契约返回: {context, memory_ids, cache_hit}。context = block turns_text 拼接;
@@ -1469,6 +1476,7 @@ async fn retrieve_context_contract(
         tier_filter: None,
         token_budget: default_budget(),
         aggregate: true,
+        as_of: p.as_of,
     };
     let mut ctx: FormattedContext = engine
         .retrieve_context(&q)
@@ -2324,6 +2332,7 @@ mod tests {
                     score: 0.0,
                     owner: None,
                     metadata: None,
+                    signal_breakdown: None,
                     source_entities: vec![],
                 };
                 Ok(FormattedContext {

@@ -202,14 +202,15 @@ pub fn score_candidate(
 
 /// M1 #39: 四路评分 (检索主路径)。bm25 由 caller 从 fts_search+normalize_bm25 得出,
 /// 候选未命中词路时传 0.0。graph_affinity 逻辑与三路版相同。
-pub fn score_candidate4(
+/// FM-4: breakdown 版返回各信号分量, score_candidate4 包装取总分。
+pub fn score_candidate4_breakdown(
     store: &dyn GraphStore,
     cosine: f64,
     bm25: f64,
     item: &MemoryItem,
     query_entity_ids: &[String],
     now: u64,
-) -> GraphResult<f64> {
+) -> GraphResult<fm_core::SignalBreakdown> {
     let freshness = freshness_of(item, now);
     let cand_ids = entity_ids(&item.entities);
     let graph_aff = if query_entity_ids.is_empty() || cand_ids.is_empty() {
@@ -219,10 +220,33 @@ pub fn score_candidate4(
     };
     // M3 #44: 有效期窗口乘法叠加 (fuse_score4 已含加性 freshness 臂, validity 是独立乘性层)。
     let validity = validity_of(item, now);
-    let score = fuse_score4(cosine, bm25, graph_aff, freshness) * validity;
-    debug!(
+    Ok(fm_core::SignalBreakdown {
         cosine,
-        bm25, graph_aff, freshness, validity, score, "candidate scored (four-way)"
+        bm25,
+        graph_affinity: graph_aff,
+        freshness,
+        validity,
+    })
+}
+
+pub fn score_candidate4(
+    store: &dyn GraphStore,
+    cosine: f64,
+    bm25: f64,
+    item: &MemoryItem,
+    query_entity_ids: &[String],
+    now: u64,
+) -> GraphResult<f64> {
+    let bd = score_candidate4_breakdown(store, cosine, bm25, item, query_entity_ids, now)?;
+    let score = fuse_score4(bd.cosine, bd.bm25, bd.graph_affinity, bd.freshness) * bd.validity;
+    debug!(
+        cosine = bd.cosine,
+        bm25 = bd.bm25,
+        graph_aff = bd.graph_affinity,
+        freshness = bd.freshness,
+        validity = bd.validity,
+        score,
+        "candidate scored (four-way)"
     );
     Ok(score)
 }

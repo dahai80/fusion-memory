@@ -2273,6 +2273,11 @@ impl fm_core::FusionMemoryEngine for MemoryEngine {
         // M2 #40: 在飞计数 — dreaming 空闲判定窗口
         let _inflight = InflightGuard::enter(&self.inflight);
         let now = Self::now_ms();
+        // FM-2 (survey 2026-12-23): as-of snapshot clock — scoring (freshness,
+        // validity windows) and the candidate existence filter evaluate at the
+        // caller-supplied instant. touch/audit below stay on the real wall
+        // clock: a point-in-time read is still a read happening now.
+        let as_of_now = query.as_of.unwrap_or(now);
         // #68 B4: op-class gate — reject retrieves of auto-shut-down op classes.
         MemoryEngine::check_op_class_gate(self, query.op_class.as_deref(), &self.tenant)?;
         // L1: 抽 query 实体 → 传 score_candidate 接通 graph_affinity (γ=0.2, PRD §6.4)。
@@ -2364,6 +2369,9 @@ impl fm_core::FusionMemoryEngine for MemoryEngine {
             std::collections::BTreeMap::new();
         let mut best_score: std::collections::HashMap<String, f64> =
             std::collections::HashMap::new();
+        // FM-4: winning turn's signal components per interaction.
+        let mut best_breakdown: std::collections::HashMap<String, fm_core::SignalBreakdown> =
+            std::collections::HashMap::new();
         // 候选装配: (item, cosine, bm25) — KNN 命中在前, FTS-only 补充在后
         let mut cands: Vec<(MemoryItem, f64, f64)> = Vec::new();
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -2376,6 +2384,15 @@ impl fm_core::FusionMemoryEngine for MemoryEngine {
                 }
                 if let Some(sess) = &query.session_id {
                     if &m.session_id != sess {
+                        continue;
+                    }
+                }
+                // FM-2: point-in-time existence — facts recorded after the
+                // as_of instant did not exist yet; validity windows not yet
+                // open at as_of must not surface (validity_of == 0.0).
+                if query.as_of.is_some() {
+                    let eff_recorded = m.recorded_at.unwrap_or(m.created_timestamp);
+                    if eff_recorded > as_of_now || scoring::validity_of(m, as_of_now) == 0.0 {
                         continue;
                     }
                 }
@@ -2399,6 +2416,13 @@ impl fm_core::FusionMemoryEngine for MemoryEngine {
                     continue;
                 }
             }
+            // FM-2: same point-in-time existence filter as the KNN arm.
+            if query.as_of.is_some() {
+                let eff_recorded = m.recorded_at.unwrap_or(m.created_timestamp);
+                if eff_recorded > as_of_now || scoring::validity_of(m, as_of_now) == 0.0 {
+                    continue;
+                }
+            }
             let bm25 = bm25_norm.get(&m.id).copied().unwrap_or(0.0);
             cands.push((m.clone(), 0.0, bm25));
         }
@@ -2406,18 +2430,23 @@ impl fm_core::FusionMemoryEngine for MemoryEngine {
             {
                 // 四路融合评分: cosine + bm25 + graph_affinity + freshness
                 // §1.5: score_candidate4 取 &dyn GraphStore; Arc<Persist> deref → &Persist coerce。
-                let score = scoring::score_candidate4(
+                // FM-4: breakdown 版返回各信号分量, 总分本地合成 (同公式)。
+                let bd = scoring::score_candidate4_breakdown(
                     self.persist.as_ref(),
                     *cosine,
                     *bm25,
                     m,
                     &query_entity_ids,
-                    now,
+                    as_of_now,
                 )
                 .map_err(|e| fm_core::MemoryError::Store(e.to_string()))?;
+                let score =
+                    scoring::fuse_score4(bd.cosine, bd.bm25, bd.graph_affinity, bd.freshness)
+                        * bd.validity;
                 let entry = best_score.entry(m.interaction_id.clone()).or_insert(0.0);
                 if score > *entry {
                     *entry = score;
+                    best_breakdown.insert(m.interaction_id.clone(), bd);
                 }
                 groups
                     .entry(m.interaction_id.clone())
@@ -2491,6 +2520,8 @@ impl fm_core::FusionMemoryEngine for MemoryEngine {
                     // M5 #46: block 级 owner (块内首条), 供 fm-server 检索边界过滤。
                     owner: sorted.first().and_then(|m| m.owner.clone()),
                     metadata: block_metadata,
+                    // FM-4: winning turn's signal components (why this rank).
+                    signal_breakdown: best_breakdown.get(ix_id).copied(),
                 },
                 score,
                 block_created,
@@ -4417,6 +4448,7 @@ mod tests {
             tier_filter: None,
             token_budget: 1024,
             aggregate: false,
+            as_of: None,
         };
         let ctx = eng.retrieve_context(&q).await.unwrap();
         assert_eq!(ctx.blocks.len(), 2, "both blocks retrieved");
@@ -4501,6 +4533,7 @@ mod tests {
             tier_filter: None,
             token_budget: 1024,
             aggregate: false,
+            as_of: None,
         };
         eng.retrieve_context(&q).await.unwrap();
         // consolidate: action=consolidate
