@@ -26,6 +26,12 @@ pub const GRAPH_HOP_LIMIT: usize = 2;
 /// 过期 ≠ tombstone — tombstone 仍只给显式删除; 过期项仍可被词法强匹配拉回。
 pub const VALIDITY_EXPIRED_FACTOR: f64 = 0.1;
 
+/// FM-3 (survey 2026-12-23): fifth fused signal weight — entity overlap.
+/// Shipped at 0.0 so `fuse_score5` is byte-identical to `fuse_score4`; the
+/// signal stays measurable via breakdown without moving the ablation floor.
+/// Promote off 0.0 only through the FM-3 ablation protocol (survey Addendum).
+pub const W5_ENTITY: f64 = 0.0;
+
 /// M3 #44: 事实有效期窗口因子 [0,1]。
 /// - 无窗口 (valid_from/valid_until 均 None) → 1.0 (旧行为, 消融基线不受影响)
 /// - 未生效 (now < valid_from) → 0.0 (未来事实不应浮出)
@@ -96,6 +102,18 @@ pub fn fuse_score(cosine: f64, w_t: f64, graph_aff: f64) -> f64 {
 /// M1 #39: 四路融合评分。bm25 为调用方归一化后的 [0,1] 词法分 (normalize_bm25)。
 pub fn fuse_score4(cosine: f64, bm25: f64, graph_aff: f64, freshness: f64) -> f64 {
     W4_COSINE * cosine + W4_BM25 * bm25 + W4_GRAPH * graph_aff + W4_FRESHNESS * freshness
+}
+
+/// FM-3: five-way fusion. Adds the entity-overlap arm at W5_ENTITY (= 0.0 on
+/// ship — identical to fuse_score4 until the ablation protocol promotes it).
+pub fn fuse_score5(
+    cosine: f64,
+    bm25: f64,
+    graph_aff: f64,
+    freshness: f64,
+    entity_overlap: f64,
+) -> f64 {
+    fuse_score4(cosine, bm25, graph_aff, freshness) + W5_ENTITY * entity_overlap
 }
 
 /// M1 #39: 归一化 fts_search 的 BM25 rank 到 [0,1]。输入按 best-first 排序
@@ -220,12 +238,29 @@ pub fn score_candidate4_breakdown(
     };
     // M3 #44: 有效期窗口乘法叠加 (fuse_score4 已含加性 freshness 臂, validity 是独立乘性层)。
     let validity = validity_of(item, now);
+    // FM-3: Jaccard overlap of query vs candidate entity ids (0.0 when either
+    // side is empty — mirrors the graph_affinity gating above).
+    let entity_overlap = if query_entity_ids.is_empty() || cand_ids.is_empty() {
+        0.0
+    } else {
+        let q: std::collections::HashSet<&str> =
+            query_entity_ids.iter().map(|s| s.as_str()).collect();
+        let c: std::collections::HashSet<&str> = cand_ids.iter().map(|s| s.as_str()).collect();
+        let inter = q.intersection(&c).count();
+        let union = q.union(&c).count();
+        if union == 0 {
+            0.0
+        } else {
+            inter as f64 / union as f64
+        }
+    };
     Ok(fm_core::SignalBreakdown {
         cosine,
         bm25,
         graph_affinity: graph_aff,
         freshness,
         validity,
+        entity_overlap,
     })
 }
 
@@ -238,7 +273,13 @@ pub fn score_candidate4(
     now: u64,
 ) -> GraphResult<f64> {
     let bd = score_candidate4_breakdown(store, cosine, bm25, item, query_entity_ids, now)?;
-    let score = fuse_score4(bd.cosine, bd.bm25, bd.graph_affinity, bd.freshness) * bd.validity;
+    let score = fuse_score5(
+        bd.cosine,
+        bd.bm25,
+        bd.graph_affinity,
+        bd.freshness,
+        bd.entity_overlap,
+    ) * bd.validity;
     debug!(
         cosine = bd.cosine,
         bm25 = bd.bm25,
@@ -469,5 +510,55 @@ mod tests {
         let s = score_candidate(&p, 0.9, &item, &[], 1000).unwrap();
         // graph_aff=0 → 0.5*0.9 + 0.3*W(t) + 0
         assert!(s > 0.0);
+    }
+
+    // FM-3 (survey 2026-12-23): entity_overlap signal — Jaccard of query
+    // entity ids vs candidate entity ids. Shipped at W_E=0 so ranking is
+    // byte-identical to fuse_score4; the field is ablatable, not load-bearing.
+
+    fn item_with_entities(ids: &[&str]) -> MemoryItem {
+        let mut m = mk_item(0.8, 1000, 0, 1000, MemoryType::Semantic);
+        m.entities = ids
+            .iter()
+            .map(|id| EntityNode::new((*id).into(), (*id).into(), EntityType::Tech))
+            .collect();
+        m
+    }
+
+    #[test]
+    fn breakdown_entity_overlap_jaccard() {
+        let p = Persist::open_in_memory().unwrap();
+        let item = item_with_entities(&["a", "c"]);
+        let q = vec!["a".to_string(), "b".to_string()];
+        let bd = score_candidate4_breakdown(&p, 0.9, 0.0, &item, &q, 1000).unwrap();
+        // Jaccard({a,b},{a,c}) = 1/3.
+        assert!(
+            (bd.entity_overlap - 1.0 / 3.0).abs() < 1e-9,
+            "expected 1/3, got {}",
+            bd.entity_overlap
+        );
+    }
+
+    #[test]
+    fn breakdown_entity_overlap_disjoint_or_empty_zero() {
+        let p = Persist::open_in_memory().unwrap();
+        let item = item_with_entities(&["x"]);
+        let qa = vec!["a".to_string()];
+        let bd = score_candidate4_breakdown(&p, 0.9, 0.0, &item, &qa, 1000).unwrap();
+        assert_eq!(bd.entity_overlap, 0.0);
+        // Empty query side: no overlap computable → 0.0.
+        let bd2 = score_candidate4_breakdown(&p, 0.9, 0.0, &item, &[], 1000).unwrap();
+        assert_eq!(bd2.entity_overlap, 0.0);
+    }
+
+    #[test]
+    fn fuse_score5_zero_weight_equals_fuse_score4() {
+        let (c, b, g, f) = (0.7, 0.4, 0.6, 0.9);
+        for e in [0.0, 0.5, 1.0] {
+            assert!(
+                (fuse_score5(c, b, g, f, e) - fuse_score4(c, b, g, f)).abs() < 1e-12,
+                "W_E=0 must make fuse_score5 identical to fuse_score4 at e={e}"
+            );
+        }
     }
 }
