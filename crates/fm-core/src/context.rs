@@ -90,6 +90,23 @@ pub struct ContextBlock {
     /// old JSON compatible in both directions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<serde_json::Value>,
+    /// FM-4 (survey 2026-12-23): fused signal components of the block's
+    /// best-scoring turn (cosine / bm25 / graph_affinity / freshness /
+    /// validity) — why this block ranked here. None on legacy wire shapes
+    /// (skip_serializing_if), absent only for blocks built outside retrieval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal_breakdown: Option<SignalBreakdown>,
+}
+
+/// Per-retrieval signal components (FM-4). Plain data — lives here so
+/// ContextBlock stays wire-serializable without an fm-engine dependency.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SignalBreakdown {
+    pub cosine: f64,
+    pub bm25: f64,
+    pub graph_affinity: f64,
+    pub freshness: f64,
+    pub validity: f64,
 }
 
 #[cfg(test)]

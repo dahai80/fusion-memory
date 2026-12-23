@@ -18,7 +18,7 @@ pub mod share;
 pub mod trait_def;
 
 pub use browse::{AuditEntry, ListQuery, MemoryRevision, MergeEntry, ProvenanceReport};
-pub use context::{ContextBlock, FormattedContext, RetrieveQuery};
+pub use context::{ContextBlock, FormattedContext, RetrieveQuery, SignalBreakdown};
 pub use entity::{EntityNode, EntityType};
 pub use error::{MemoryError, MemoryResult};
 pub use guideline::{DistillEpisode, GuidelineEntry, GuidelineVerdict};

@@ -2332,6 +2332,7 @@ mod tests {
                     score: 0.0,
                     owner: None,
                     metadata: None,
+                    signal_breakdown: None,
                     source_entities: vec![],
                 };
                 Ok(FormattedContext {

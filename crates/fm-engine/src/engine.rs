@@ -2369,6 +2369,9 @@ impl fm_core::FusionMemoryEngine for MemoryEngine {
             std::collections::BTreeMap::new();
         let mut best_score: std::collections::HashMap<String, f64> =
             std::collections::HashMap::new();
+        // FM-4: winning turn's signal components per interaction.
+        let mut best_breakdown: std::collections::HashMap<String, fm_core::SignalBreakdown> =
+            std::collections::HashMap::new();
         // 候选装配: (item, cosine, bm25) — KNN 命中在前, FTS-only 补充在后
         let mut cands: Vec<(MemoryItem, f64, f64)> = Vec::new();
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -2427,7 +2430,8 @@ impl fm_core::FusionMemoryEngine for MemoryEngine {
             {
                 // 四路融合评分: cosine + bm25 + graph_affinity + freshness
                 // §1.5: score_candidate4 取 &dyn GraphStore; Arc<Persist> deref → &Persist coerce。
-                let score = scoring::score_candidate4(
+                // FM-4: breakdown 版返回各信号分量, 总分本地合成 (同公式)。
+                let bd = scoring::score_candidate4_breakdown(
                     self.persist.as_ref(),
                     *cosine,
                     *bm25,
@@ -2436,9 +2440,13 @@ impl fm_core::FusionMemoryEngine for MemoryEngine {
                     as_of_now,
                 )
                 .map_err(|e| fm_core::MemoryError::Store(e.to_string()))?;
+                let score =
+                    scoring::fuse_score4(bd.cosine, bd.bm25, bd.graph_affinity, bd.freshness)
+                        * bd.validity;
                 let entry = best_score.entry(m.interaction_id.clone()).or_insert(0.0);
                 if score > *entry {
                     *entry = score;
+                    best_breakdown.insert(m.interaction_id.clone(), bd);
                 }
                 groups
                     .entry(m.interaction_id.clone())
@@ -2512,6 +2520,8 @@ impl fm_core::FusionMemoryEngine for MemoryEngine {
                     // M5 #46: block 级 owner (块内首条), 供 fm-server 检索边界过滤。
                     owner: sorted.first().and_then(|m| m.owner.clone()),
                     metadata: block_metadata,
+                    // FM-4: winning turn's signal components (why this rank).
+                    signal_breakdown: best_breakdown.get(ix_id).copied(),
                 },
                 score,
                 block_created,
