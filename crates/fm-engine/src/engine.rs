@@ -2440,9 +2440,13 @@ impl fm_core::FusionMemoryEngine for MemoryEngine {
                     as_of_now,
                 )
                 .map_err(|e| fm_core::MemoryError::Store(e.to_string()))?;
-                let score =
-                    scoring::fuse_score4(bd.cosine, bd.bm25, bd.graph_affinity, bd.freshness)
-                        * bd.validity;
+                let score = scoring::fuse_score5(
+                    bd.cosine,
+                    bd.bm25,
+                    bd.graph_affinity,
+                    bd.freshness,
+                    bd.entity_overlap,
+                ) * bd.validity;
                 let entry = best_score.entry(m.interaction_id.clone()).or_insert(0.0);
                 if score > *entry {
                     *entry = score;

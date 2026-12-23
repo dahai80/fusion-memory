@@ -107,6 +107,10 @@ pub struct SignalBreakdown {
     pub graph_affinity: f64,
     pub freshness: f64,
     pub validity: f64,
+    /// FM-3 (survey 2026-12-23): Jaccard overlap of query vs candidate entity
+    /// ids. Shipped at W_E=0 — ablatable, not load-bearing.
+    #[serde(default)]
+    pub entity_overlap: f64,
 }
 
 #[cfg(test)]
